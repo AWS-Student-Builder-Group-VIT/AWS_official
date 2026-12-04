@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import CloudIntelligenceAdmin from './CloudIntelligenceAdmin';
+import AdminNav from '../components/AdminNav';
 import {
   adminLogin,
   fetchAdminScores,
   fetchAdminStats,
   fetchQuizStatus,
+  getToken,
   updateQuizStatus,
 } from '../utils/auth';
 
@@ -116,7 +118,7 @@ function AdminLogin({ onLogin }) {
 }
 
 // ── Dashboard ──────────────────────────────────────────────────
-function Dashboard({ token, onLogout }) {
+function Dashboard({ token, onLogout, embedded = false }) {
   const [activeTab, setActiveTab] = useState('cloud-intelligence'); // 'cloud-intelligence' | 'quiz'
 
   // Quiz state
@@ -215,48 +217,51 @@ function Dashboard({ token, onLogout }) {
     <div className="font-product min-h-screen bg-[#0A0C10] text-white"
       style={{ backgroundImage: 'linear-gradient(to right,rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,0.03) 1px,transparent 1px)', backgroundSize: '80px 80px' }}>
 
-      {/* Header */}
-      <div className="border-b border-white/8 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#FF9900]" />
-          <div>
-            <p className="text-sm font-semibold text-white leading-tight">Admin Dashboard</p>
-            <p className="text-[11px] text-[#dbc2ad]">AWS Student Builder Group</p>
+      {embedded ? (
+        <AdminNav />
+      ) : (
+        <div className="border-b border-white/8 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#FF9900]" />
+            <div>
+              <p className="text-sm font-semibold text-white leading-tight">Admin Dashboard</p>
+              <p className="text-[11px] text-[#dbc2ad]">AWS Student Builder Group</p>
+            </div>
           </div>
-        </div>
 
-        {/* Center Tab Switcher */}
-        <div className="flex justify-center">
-          <div className="flex bg-white/5 border border-white/10 p-1 rounded-lg text-xs">
-            <button
-              onClick={() => setActiveTab('cloud-intelligence')}
-              className={`px-4 py-1.5 uppercase tracking-wider transition-all cursor-pointer ${
-                activeTab === 'cloud-intelligence'
-                  ? 'bg-[#FF9900] text-black font-semibold shadow rounded-md'
-                  : 'text-[#dbc2ad] hover:text-white'
-              }`}
-            >
-              SDG: The Green Cloud
+          <div className="flex items-center justify-end gap-4">
+            <button onClick={loadQuizData} className="font-mono text-[10px] text-[#dbc2ad] hover:text-white uppercase tracking-widest flex items-center gap-1 cursor-pointer bg-transparent border-none">
+              <span className="material-symbols-outlined text-sm">refresh</span> Refresh
             </button>
-            <button
-              onClick={() => setActiveTab('quiz')}
-              className={`px-4 py-1.5 uppercase tracking-wider transition-all cursor-pointer ${
-                activeTab === 'quiz'
-                  ? 'bg-[#FF9900] text-black font-semibold shadow rounded-md'
-                  : 'text-[#dbc2ad] hover:text-white'
-              }`}
-            >
-              Quizzes &amp; Tests
+            <button onClick={onLogout} className="font-mono text-[10px] text-[#f87171] hover:text-white uppercase tracking-widest cursor-pointer bg-transparent border-none">
+              Logout
             </button>
           </div>
         </div>
+      )}
 
-        <div className="flex items-center justify-end gap-4">
-          <button onClick={loadQuizData} className="font-mono text-[10px] text-[#dbc2ad] hover:text-white uppercase tracking-widest flex items-center gap-1 cursor-pointer bg-transparent border-none">
-            <span className="material-symbols-outlined text-sm">refresh</span> Refresh
+      {/* Center Tab Switcher */}
+      <div className="px-6 pt-6 flex justify-center">
+        <div className="flex bg-white/5 border border-white/10 p-1 rounded-lg text-xs">
+          <button
+            onClick={() => setActiveTab('cloud-intelligence')}
+            className={`px-4 py-1.5 uppercase tracking-wider transition-all cursor-pointer ${
+              activeTab === 'cloud-intelligence'
+                ? 'bg-[#FF9900] text-black font-semibold shadow rounded-md'
+                : 'text-[#dbc2ad] hover:text-white'
+            }`}
+          >
+            SDG: The Green Cloud
           </button>
-          <button onClick={onLogout} className="font-mono text-[10px] text-[#f87171] hover:text-white uppercase tracking-widest cursor-pointer bg-transparent border-none">
-            Logout
+          <button
+            onClick={() => setActiveTab('quiz')}
+            className={`px-4 py-1.5 uppercase tracking-wider transition-all cursor-pointer ${
+              activeTab === 'quiz'
+                ? 'bg-[#FF9900] text-black font-semibold shadow rounded-md'
+                : 'text-[#dbc2ad] hover:text-white'
+            }`}
+          >
+            Quizzes &amp; Tests
           </button>
         </div>
       </div>
@@ -442,7 +447,7 @@ function Dashboard({ token, onLogout }) {
 }
 
 // ── Root ───────────────────────────────────────────────────────
-export default function AdminPage() {
+export default function AdminPage({ embedded = false }) {
   const [token, setToken] = useState(() => sessionStorage.getItem('admin-token') || '');
 
   const handleLogin = (t) => {
@@ -454,6 +459,11 @@ export default function AdminPage() {
     sessionStorage.removeItem('admin-token');
     setToken('');
   };
+
+  if (embedded) {
+    const sessionToken = getToken();
+    return <Dashboard token={sessionToken} onLogout={handleLogout} embedded />;
+  }
 
   if (!token) return <AdminLogin onLogin={handleLogin} />;
   return <Dashboard token={token} onLogout={handleLogout} />;

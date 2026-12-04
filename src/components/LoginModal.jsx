@@ -1,15 +1,41 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { saveSession } from '../utils/auth';
+import { useNavigate } from 'react-router-dom';
+import { GoogleLogin, GoogleOAuthProvider } from '@react-oauth/google';
+import { loginWithGoogle, saveSession } from '../utils/auth';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
+const GOOGLE_CLIENT_ID =
+  import.meta.env.VITE_GOOGLE_CLIENT_ID ||
+  '225205318470-pn0cdqbs39jg8b60lem10e6fs9vh72q4.apps.googleusercontent.com';
 
 export default function LoginModal({ isOpen, onClose }) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState('login');
   const [showPwd, setShowPwd] = useState(false);
   const [showPwd2, setShowPwd2] = useState(false);
   const [msg, setMsg] = useState({ text: '', type: '' });
   const [isLoading, setIsLoading] = useState(false);
+
+  const handleGoogleSuccess = async (credentialResponse) => {
+    if (!credentialResponse?.credential) {
+      setMsg({ text: 'Google sign-in did not return a credential.', type: 'error' });
+      return;
+    }
+    setIsLoading(true);
+    setMsg({ text: '', type: '' });
+    const res = await loginWithGoogle(credentialResponse.credential);
+    setIsLoading(false);
+    if (!res.ok) {
+      setMsg({ text: res.error || 'Google sign-in failed', type: 'error' });
+      return;
+    }
+    setMsg({ text: '✓ Sign in successful! Redirecting...', type: 'success' });
+    setTimeout(() => {
+      onClose();
+      navigate(res.user?.role === 'admin' ? '/admin' : '/portal');
+    }, 450);
+  };
 
   const handleSwitchTab = (newTab) => {
     setTab(newTab);
@@ -126,6 +152,28 @@ export default function LoginModal({ isOpen, onClose }) {
               <div className="w-10 h-10 rounded-full bg-primary-container/10 flex items-center justify-center border border-primary-container/20">
                 <span className="material-symbols-outlined text-primary-container">group</span>
               </div>
+            </div>
+
+            <div className="mb-4">
+              <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+                <div className="flex justify-center">
+                  <GoogleLogin
+                    onSuccess={handleGoogleSuccess}
+                    onError={() => setMsg({ text: 'Google sign-in was cancelled or failed.', type: 'error' })}
+                    theme="filled_black"
+                    size="large"
+                    shape="rectangular"
+                    width="340"
+                    text="continue_with"
+                  />
+                </div>
+              </GoogleOAuthProvider>
+            </div>
+
+            <div className="flex items-center gap-3 my-4">
+              <div className="h-px bg-white/10 flex-1" />
+              <span className="text-xs text-on-surface-variant">or</span>
+              <div className="h-px bg-white/10 flex-1" />
             </div>
 
             <div className="flex border-b border-white/10 mb-6">

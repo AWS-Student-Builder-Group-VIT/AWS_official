@@ -448,3 +448,125 @@ export async function submitPublicQuizAssessment(payload) {
     return { ok: false, error: error.message || 'Failed to submit quiz responses' };
   }
 }
+
+// ── Google Auth, Member Portal & Attendance Admin Helpers ─────
+
+async function authedRequest(path, options = {}) {
+  const token = getToken();
+  if (!token) {
+    return { ok: false, status: 401, error: 'Not logged in' };
+  }
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      ...options,
+      headers: {
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${token}`,
+        ...(options.headers || {}),
+      },
+      cache: 'no-store',
+    });
+    const { data, error } = await readApiResponse(res, 'Request failed');
+    if (res.status === 401) {
+      logout();
+      window.dispatchEvent(new Event('auth-change'));
+    }
+    return res.ok
+      ? { ok: true, status: res.status, data }
+      : { ok: false, status: res.status, error, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err?.message || 'Network error' };
+  }
+}
+
+/** Verify Google ID token with the backend and establish session */
+export async function loginWithGoogle(credential) {
+  try {
+    const res = await fetch(`${API_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),
+    });
+    const { data, error } = await readApiResponse(res, 'Google sign-in failed');
+    if (res.ok && data.token && data.user) {
+      saveSession(data.token, data.user);
+      window.dispatchEvent(new CustomEvent('auth-success', { detail: { type: 'google', user: data.user } }));
+      window.dispatchEvent(new Event('auth-change'));
+      return { ok: true, token: data.token, user: data.user };
+    }
+    return { ok: false, status: res.status, error };
+  } catch (err) {
+    return { ok: false, status: 0, error: err?.message || 'Network error during Google sign-in' };
+  }
+}
+
+/** Fetch current authenticated user + portal attendance summary (always reads fresh role from DB) */
+export async function fetchMe() {
+  const res = await authedRequest('/api/me');
+  if (res.ok && res.data?.user) {
+    localStorage.setItem('user', JSON.stringify(res.data.user));
+    return {
+      ok: true,
+      user: res.data.user,
+      summary: res.data.summary,
+      absentDates: res.data.absentDates || [],
+      nightSlipsMissed: res.data.nightSlipsMissed || [],
+    };
+  }
+  return res;
+}
+
+/** Admin: list members with optional search/filter params */
+export async function fetchAdminMembers({ search = '', domain = '', role = '', status = 'all' } = {}) {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (domain) params.set('domain', domain);
+  if (role) params.set('role', role);
+  if (status) params.set('status', status);
+  const query = params.toString() ? `?${params.toString()}` : '';
+  const res = await authedRequest(`/api/admin/members${query}`);
+  return res.ok
+    ? { ok: true, members: res.data.members || [], domains: res.data.domains || [] }
+    : res;
+}
+
+/** Admin: pre-register / create a member */
+export async function createAdminMember(payload) {
+  const res = await authedRequest('/api/admin/members', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.ok ? { ok: true, member: res.data.member } : res;
+}
+
+/** Admin: update member role, name, domain, or active state */
+export async function updateAdminMember(id, payload) {
+  const res = await authedRequest(`/api/admin/members/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.ok ? { ok: true, member: res.data.member } : res;
+}
+
+/** Admin: soft-delete a member */
+export async function deleteAdminMember(id) {
+  const res = await authedRequest(`/api/admin/members/${id}`, {
+    method: 'DELETE',
+  });
+  return res.ok ? { ok: true, member: res.data.member } : res;
+}
+
+/** Admin: load existing attendance session for a YYYY-MM-DD date */
+export async function fetchAttendanceSession(date) {
+  const res = await authedRequest(`/api/admin/attendance?date=${encodeURIComponent(date)}`);
+  return res.ok ? { ok: true, ...res.data } : res;
+}
+
+/** Admin: save full attendance sheet in a single DB transaction */
+export async function saveAttendanceSession(payload) {
+  const res = await authedRequest('/api/admin/attendance', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.ok ? { ok: true, ...res.data } : res;
+}

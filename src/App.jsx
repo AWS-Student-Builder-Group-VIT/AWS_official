@@ -26,7 +26,10 @@ const BlogGoogleMaps = lazy(() => import('./pages/BlogGoogleMaps'));
 const GamesPage = lazy(() => import('./pages/GamesPage'));
 const GridScanIntro = lazy(() => import('./components/GridScanIntro'));
 const QuizPage = lazy(() => import('./pages/quiz/index.jsx'));
-const RecruitmentApp = lazy(() => import('./recruitment/Recruitment.jsx'));
+const MemberPortal = lazy(() => import('./pages/MemberPortal'));
+const AdminAttendancePage = lazy(() => import('./pages/AdminAttendancePage'));
+const AdminMembersPage = lazy(() => import('./pages/AdminMembersPage'));
+import ProtectedRoute from './components/ProtectedRoute';
 
 const gameComponents = {
   'flappy-bird': lazy(() => import('./pages/games/FlappyBird/FlappyBird.jsx')),
@@ -86,35 +89,35 @@ function RouteLoading() {
   );
 }
 
-function RecruitmentRedirect() {
-  useEffect(() => {
-    const configuredUrl = import.meta.env.VITE_RECRUITMENT_URL?.trim();
-    const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
-    const target = configuredUrl || (isLocal
-      ? `${window.location.protocol}//${window.location.hostname}:3001/recruitment`
-      : null);
-
-    if (target) window.location.replace(target);
-  }, []);
-
-  const hasProductionUrl = Boolean(import.meta.env.VITE_RECRUITMENT_URL?.trim());
-  const isLocal = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
-
-  if (!hasProductionUrl && !isLocal) {
-    return (
-      <main className="min-h-screen bg-[#080b11] text-white grid place-items-center p-6">
-        <div className="max-w-lg border border-white/10 bg-white/5 p-8">
-          <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#ff9900]">Recruitment portal</p>
-          <h1 className="mt-4 text-2xl font-semibold">Portal URL is not configured</h1>
-          <p className="mt-3 text-sm leading-6 text-white/65">
-            Set VITE_RECRUITMENT_URL to the deployed recruitment application URL and rebuild the main site.
-          </p>
+function RecruitmentClosed() {
+  const navigate = useNavigate();
+  return (
+    <main className="min-h-screen bg-[#080b11] text-white grid place-items-center p-6">
+      <div className="max-w-lg border border-white/10 bg-[#111318] rounded-xl p-8 space-y-4">
+        <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#ff9900]">AWS SBG Portal</p>
+        <h1 className="text-2xl font-semibold">Recruitment Portal is Closed</h1>
+        <p className="text-sm leading-6 text-white/65">
+          Recruitment is currently offline. Existing club members and admins can sign in to access their attendance portal.
+        </p>
+        <div className="flex flex-wrap gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="bg-[#ff9900] text-[#111] font-mono text-xs font-bold px-4 py-2.5 rounded-lg uppercase tracking-wider cursor-pointer"
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="border border-white/15 text-white/80 font-mono text-xs px-4 py-2.5 rounded-lg uppercase tracking-wider cursor-pointer hover:bg-white/5"
+          >
+            Back Home
+          </button>
         </div>
-      </main>
-    );
-  }
-
-  return <RouteLoading />;
+      </div>
+    </main>
+  );
 }
 
 export default function App() {
@@ -161,6 +164,28 @@ export default function App() {
     ...(user
       ? [
           {
+            label: 'Portal',
+            ariaLabel: 'Member Portal',
+            link: '/portal',
+            onClick: (e) => {
+              e?.preventDefault();
+              navigate('/portal');
+            },
+          },
+          ...(user.role === 'admin'
+            ? [
+                {
+                  label: 'Admin',
+                  ariaLabel: 'Admin Attendance & Members',
+                  link: '/admin',
+                  onClick: (e) => {
+                    e?.preventDefault();
+                    navigate('/admin');
+                  },
+                },
+              ]
+            : []),
+          {
             label: 'Account',
             ariaLabel: 'Manage your account',
             link: '/account',
@@ -170,7 +195,17 @@ export default function App() {
             },
           },
         ]
-      : []),
+      : [
+          {
+            label: 'Sign In',
+            ariaLabel: 'Sign in to portal',
+            link: '/login',
+            onClick: (e) => {
+              e?.preventDefault();
+              navigate('/login');
+            },
+          },
+        ]),
   ];
 
   const socialItems = [
@@ -298,10 +333,14 @@ export default function App() {
             <Route path="/blog/aws-lambda" element={<BlogLambda />} />
             <Route path="/blog/predictive-analytics" element={<BlogPredictiveAnalytics />} />
             <Route path="/blog/google-maps-traffic" element={<BlogGoogleMaps />} />
-            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/admin" element={<ProtectedRoute requireAdmin><AdminAttendancePage /></ProtectedRoute>} />
+            <Route path="/admin/members" element={<ProtectedRoute requireAdmin><AdminMembersPage /></ProtectedRoute>} />
+            <Route path="/admin/quizzes" element={<ProtectedRoute requireAdmin><AdminPage embedded /></ProtectedRoute>} />
+            <Route path="/admin/*" element={<ProtectedRoute requireAdmin><AdminAttendancePage /></ProtectedRoute>} />
+            <Route path="/portal" element={<ProtectedRoute><MemberPortal /></ProtectedRoute>} />
             <Route path="/quiz" element={<QuizPage />} />
-            <Route path="/account" element={<AccountPage />} />
-            <Route path="/recruitment/*" element={<RecruitmentApp />} />
+            <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
+            <Route path="/recruitment/*" element={<RecruitmentClosed />} />
             <Route path="/games" element={<GamesPage />} />
             <Route path="/games/:gameSlug" element={<GamePageRoute />} />
           </Routes>

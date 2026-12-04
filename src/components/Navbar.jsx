@@ -139,6 +139,22 @@ export default function Navbar() {
           {dropdownOpen && (
             <div className="absolute right-0 mt-2 w-48 bg-[#111318] border border-white/10 shadow-xl overflow-hidden z-50">
               <button
+                onClick={() => { setDropdownOpen(false); navigate('/portal'); }}
+                className="w-full text-left px-4 py-3 font-mono text-sm text-on-surface-variant hover:text-white hover:bg-white/5 transition-colors flex items-center gap-2 border-b border-white/5"
+              >
+                <span className="material-symbols-outlined text-sm">dashboard</span>
+                Portal
+              </button>
+              {user.role === 'admin' && (
+                <button
+                  onClick={() => { setDropdownOpen(false); navigate('/admin'); }}
+                  className="w-full text-left px-4 py-3 font-mono text-sm text-[#FF9900] hover:bg-white/5 transition-colors flex items-center gap-2 border-b border-white/5"
+                >
+                  <span className="material-symbols-outlined text-sm">admin_panel_settings</span>
+                  Admin
+                </button>
+              )}
+              <button
                 onClick={() => { setDropdownOpen(false); navigate('/account'); }}
                 className="w-full text-left px-4 py-3 font-mono text-sm text-on-surface-variant hover:text-white hover:bg-white/5 transition-colors flex items-center gap-2 border-b border-white/5"
               >
