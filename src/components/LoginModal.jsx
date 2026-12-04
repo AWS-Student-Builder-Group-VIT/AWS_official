@@ -9,6 +9,14 @@ const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   '225205318470-pn0cdqbs39jg8b60lem10e6fs9vh72q4.apps.googleusercontent.com';
 
+function isIosBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
 export default function LoginModal({ isOpen, onClose }) {
   const navigate = useNavigate();
   const [tab, setTab] = useState('login');
@@ -163,8 +171,15 @@ export default function LoginModal({ isOpen, onClose }) {
                     theme="filled_black"
                     size="large"
                     shape="rectangular"
-                    width="340"
+                    width="300"
                     text="continue_with"
+                    itp_support
+                    ux_mode={isIosBrowser() ? 'redirect' : 'popup'}
+                    login_uri={
+                      isIosBrowser() && typeof window !== 'undefined'
+                        ? `${window.location.origin}/api/auth/google/redirect`
+                        : undefined
+                    }
                   />
                 </div>
               </GoogleOAuthProvider>

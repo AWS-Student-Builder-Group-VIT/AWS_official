@@ -14,7 +14,7 @@ import LoginModal from './components/LoginModal';
 import StaggeredMenu from './components/StaggeredMenu';
 import awsIcon from './assets/aws_icon.jpeg';
 
-import { checkSessionValidity, getUser, logout } from './utils/auth';
+import { checkSessionValidity, fetchMe, getToken, getUser, logout } from './utils/auth';
 
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
@@ -216,7 +216,14 @@ export default function App() {
   ];
 
   useEffect(() => {
-    checkSessionValidity();
+    const expired = checkSessionValidity();
+    if (!expired && getToken()) {
+      fetchMe().then((res) => {
+        if (res.ok && res.user) {
+          setUser(res.user);
+        }
+      });
+    }
   }, []);
 
   const [resourcesReady, setResourcesReady] = useState(false);

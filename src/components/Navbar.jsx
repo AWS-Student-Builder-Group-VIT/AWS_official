@@ -220,6 +220,22 @@ export default function Navbar() {
             ) : (
               <>
                 <button
+                  onClick={() => { setMobileOpen(false); navigate('/portal'); }}
+                  className="text-left font-label-md text-white text-label-md flex items-center gap-2"
+                >
+                  <span className="material-symbols-outlined text-sm">dashboard</span>
+                  PORTAL
+                </button>
+                {user.role === 'admin' && (
+                  <button
+                    onClick={() => { setMobileOpen(false); navigate('/admin'); }}
+                    className="text-left font-label-md text-[#FF9900] text-label-md flex items-center gap-2"
+                  >
+                    <span className="material-symbols-outlined text-sm">admin_panel_settings</span>
+                    ADMIN
+                  </button>
+                )}
+                <button
                   onClick={() => { setMobileOpen(false); navigate('/account'); }}
                   className="text-left font-label-md text-white text-label-md flex items-center gap-2"
                 >

@@ -55,6 +55,7 @@ async function createTestDb() {
 async function startTestApp(pool) {
   const app = express();
   app.use(express.json());
+  app.use(express.urlencoded({ extended: true }));
   app.use('/api', createMemberAttendanceRouter(pool));
 
   const server = await new Promise((resolve) => {
@@ -267,6 +268,16 @@ test('RBAC endpoints: 403 for members, DB-backed immediate role updates, safety 
       headers: { Authorization: `Bearer ${memberToken}` },
     });
     assert.equal(deletedMe.status, 403);
+
+    // Redirect callback handles form-urlencoded POST cleanly (redirects with #auth_error when credential missing)
+    const redirectPost = await fetch(`${baseUrl}/api/auth/google/redirect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: '',
+      redirect: 'manual',
+    });
+    assert.equal(redirectPost.status, 303);
+    assert.match(redirectPost.headers.get('location') || '', /^\/login#auth_error=/);
   } finally {
     await close();
     await db.close();

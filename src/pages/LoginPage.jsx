@@ -1,13 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { GoogleLogin, GoogleOAuthProvider } from '@react-oauth/google';
-import { loginWithGoogle, saveSession } from '../utils/auth';
+import { fetchMe, loginWithGoogle, logout, saveSession } from '../utils/auth';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   '225205318470-pn0cdqbs39jg8b60lem10e6fs9vh72q4.apps.googleusercontent.com';
+
+function isIosBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
 
 export default function LoginPage() {
   const location = useLocation();
@@ -20,7 +28,46 @@ export default function LoginPage() {
       ? { text: location.state.authError, type: 'error' }
       : { text: '', type: '' }
   );
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(
+    () => typeof window !== 'undefined' && window.location.hash.includes('google_jwt=')
+  );
+  const useRedirectMode = isIosBrowser();
+  const redirectLoginUri =
+    typeof window !== 'undefined' ? `${window.location.origin}/api/auth/google/redirect` : undefined;
+
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash || (!hash.includes('google_jwt=') && !hash.includes('auth_error='))) {
+      return;
+    }
+
+    const params = new URLSearchParams(hash.slice(1));
+    const googleJwt = params.get('google_jwt');
+    const authError = params.get('auth_error');
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+
+    if (authError) {
+      setTimeout(() => setMsg({ text: authError, type: 'error' }), 0);
+      return;
+    }
+
+    if (googleJwt) {
+      localStorage.setItem('token', googleJwt);
+      localStorage.setItem('loginTimestamp', String(Date.now()));
+      fetchMe().then((res) => {
+        setIsLoading(false);
+        if (!res.ok || !res.user) {
+          logout();
+          setMsg({ text: res.error || 'Google sign-in failed', type: 'error' });
+          return;
+        }
+        saveSession(googleJwt, res.user);
+        window.dispatchEvent(new CustomEvent('auth-success', { detail: { type: 'google', user: res.user } }));
+        window.dispatchEvent(new Event('auth-change'));
+        navigate(res.user.role === 'admin' ? '/admin' : '/portal', { replace: true });
+      });
+    }
+  }, [navigate]);
 
   const redirectAfterLogin = (user) => {
     const requestedFrom = location.state?.from;
@@ -171,8 +218,11 @@ export default function LoginPage() {
                 theme="filled_black"
                 size="large"
                 shape="rectangular"
-                width="360"
+                width="300"
                 text="continue_with"
+                itp_support
+                ux_mode={useRedirectMode ? 'redirect' : 'popup'}
+                login_uri={useRedirectMode ? redirectLoginUri : undefined}
               />
             </div>
           </div>
