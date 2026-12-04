@@ -9,7 +9,8 @@ import { isAllowedOrigin } from './corsOrigins.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import recruitmentRouter from './recruitmentRoutes.js';
+import { createMemberAttendanceRouter, createRequireAuth } from './memberAttendanceRoutes.js';
+import { formatUserRow, isAllowUnknownEmails, isSuperAdminEmail, parseAdminEmails } from './rbac.js';
 
 // The workspace keeps a single .env.local at the repository root; plain
 // .env is loaded afterwards so it can fill any gaps without overriding.
@@ -44,30 +45,49 @@ app.use(cors({
 app.use(express.json({ limit: '35mb' }));
 app.use(express.urlencoded({ extended: true, limit: '35mb' }));
 
-// ── Recruitment API ───────────────────────────────────────────
-app.use('/api/recruitment', recruitmentRouter);
+// ── Role-based Member, Auth & Attendance API ──────────────────
+app.use('/api', createMemberAttendanceRouter(pool));
 
 
 // ── Auth middleware ───────────────────────────────────────────
-function authMiddleware(req, res, next) {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'No token provided' });
-  try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
-  }
-}
+const authMiddleware = createRequireAuth(pool);
 
-function adminMiddleware(req, res, next) {
+async function adminMiddleware(req, res, next) {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) return res.status(401).json({ error: 'No token provided' });
+
+  if (process.env.JWT_SECRET) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded?.id) {
+        const userRes = await pool.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [decoded.id]);
+        if (userRes.rows.length === 0) {
+          return res.status(401).json({ error: 'User account not found' });
+        }
+        const row = userRes.rows[0];
+        const adminEmailsSet = parseAdminEmails();
+        const superAdmin = isSuperAdminEmail(row.email, adminEmailsSet);
+        if (!superAdmin && (!row.is_active || row.deleted_at !== null)) {
+          return res.status(403).json({ error: "You don't have access. Contact the admin." });
+        }
+        const effectiveRole = superAdmin ? 'admin' : row.role;
+        if (effectiveRole !== 'admin') {
+          return res.status(403).json({ error: 'Admin access required' });
+        }
+        req.currentUser = formatUserRow(row, adminEmailsSet);
+        req.admin = { id: row.id, role: 'admin', email: req.currentUser.email };
+        return next();
+      }
+    } catch {
+      // Fall through to legacy admin token verification
+    }
+  }
+
   try {
     req.admin = jwt.verify(token, ADMIN_JWT_SECRET);
-    next();
+    return next();
   } catch {
-    res.status(401).json({ error: 'Invalid admin token' });
+    return res.status(401).json({ error: 'Invalid admin token' });
   }
 }
 
@@ -77,11 +97,60 @@ async function runDatabaseMigrations() {
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
       first_name VARCHAR(100) NOT NULL,
-      last_name VARCHAR(100) NOT NULL,
+      last_name VARCHAR(100) DEFAULT '',
       email VARCHAR(255) UNIQUE NOT NULL,
       phone VARCHAR(50),
-      password_hash VARCHAR(255) NOT NULL,
+      password_hash VARCHAR(255),
+      role VARCHAR(20) NOT NULL DEFAULT 'member',
+      domain VARCHAR(100),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      deleted_at TIMESTAMPTZ,
+      google_id VARCHAR(255),
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await pool.query(`
+    ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+    ALTER TABLE users ALTER COLUMN last_name DROP NOT NULL;
+    ALTER TABLE users ALTER COLUMN last_name SET DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'member';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS domain VARCHAR(100);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);
+  `).catch(() => {});
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS users_email_lower_idx ON users (LOWER(email));
+  `).catch(() => {});
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS attendance_sessions (
+      id SERIAL PRIMARY KEY,
+      date DATE UNIQUE NOT NULL,
+      has_night_slip BOOLEAN NOT NULL DEFAULT FALSE,
+      night_slip_purpose TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS attendance_records (
+      id SERIAL PRIMARY KEY,
+      session_id INTEGER NOT NULL REFERENCES attendance_sessions(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status VARCHAR(16) NOT NULL CHECK (status IN ('present', 'absent')),
+      night_slip_missed BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (session_id, user_id)
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS role_changes (
+      id SERIAL PRIMARY KEY,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      old_role VARCHAR(20) NOT NULL CHECK (old_role IN ('admin', 'member')),
+      new_role VARCHAR(20) NOT NULL CHECK (new_role IN ('admin', 'member')),
+      changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
   await pool.query(`
@@ -117,15 +186,14 @@ async function runDatabaseMigrations() {
 async function initDb() {
   const result = await initializeVersionedSchema({
     pool,
-    version: 'v12-sdg-green-cloud',
+    version: 'v13-rbac-members-attendance',
     migrate: runDatabaseMigrations,
   });
-  console.log(result.migrated ? 'Database tables ready (migrated to v11)' : 'Database schema already ready');
+  console.log(result.migrated ? 'Database tables ready (migrated to v13)' : 'Database schema already ready');
 }
 
 // An unhandled module-scope rejection kills the whole serverless function before
-// any handler runs, taking the Supabase-only recruitment routes down with it —
-// so a Postgres outage must not be fatal to the rest of the API.
+// any handler runs, so a transient DB error must not crash module load.
 export const dbReady = initDb().catch((error) => {
   console.error('Database initialisation failed:', error);
 });
@@ -138,18 +206,26 @@ app.post('/api/register', async (req, res) => {
     const { firstName, lastName, email, phone, password } = req.body;
     if (!firstName || !lastName || !email || !password)
       return res.status(400).json({ error: 'Please provide all required fields' });
-    if (!email.toLowerCase().endsWith('@vitstudent.ac.in'))
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.endsWith('@vitstudent.ac.in'))
       return res.status(400).json({ error: 'Only VIT students (@vitstudent.ac.in) are allowed' });
-    const userCheck = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
+    const adminEmailsSet = parseAdminEmails();
+    const superAdmin = isSuperAdminEmail(cleanEmail, adminEmailsSet);
+    if (!superAdmin && !isAllowUnknownEmails()) {
+      return res.status(403).json({ error: "You don't have access. Contact the admin." });
+    }
+    const userCheck = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
     if (userCheck.rows.length > 0)
       return res.status(400).json({ error: 'User already exists with this email' });
     const passwordHash = await bcrypt.hash(password, 10);
+    const initialRole = superAdmin ? 'admin' : 'member';
     const newUser = await pool.query(
-      'INSERT INTO users (first_name, last_name, email, phone, password_hash) VALUES ($1,$2,$3,$4,$5) RETURNING id, first_name, last_name, email',
-      [firstName, lastName, email, phone, passwordHash]
+      'INSERT INTO users (first_name, last_name, email, phone, password_hash, role, is_active) VALUES ($1,$2,$3,$4,$5,$6,TRUE) RETURNING *',
+      [firstName.trim(), lastName.trim(), cleanEmail, phone || null, passwordHash, initialRole]
     );
-    const token = jwt.sign({ id: newUser.rows[0].id }, process.env.JWT_SECRET, { expiresIn: '7d' });
-    res.status(201).json({ message: 'Account created successfully', token, user: newUser.rows[0] });
+    const formattedUser = formatUserRow(newUser.rows[0], adminEmailsSet);
+    const token = jwt.sign({ id: formattedUser.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    res.status(201).json({ message: 'Account created successfully', token, user: formattedUser });
   } catch (error) {
     console.error('Register error:', error);
     if (error.code === '23505') return res.status(400).json({ error: 'User already exists' });
@@ -163,18 +239,30 @@ app.post('/api/login', async (req, res) => {
     const { email, password } = req.body;
     if (!email || !password)
       return res.status(400).json({ error: 'Please provide email and password' });
-    const userResult = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const cleanEmail = email.trim().toLowerCase();
+    const userResult = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1', [cleanEmail]);
     if (userResult.rows.length === 0)
       return res.status(400).json({ error: 'Invalid email or password' });
-    const user = userResult.rows[0];
+    let user = userResult.rows[0];
+    const adminEmailsSet = parseAdminEmails();
+    const superAdmin = isSuperAdminEmail(user.email, adminEmailsSet);
+    if (!superAdmin && (!user.is_active || user.deleted_at !== null))
+      return res.status(403).json({ error: "You don't have access. Contact the admin." });
+    if (!user.password_hash)
+      return res.status(400).json({ error: 'Please sign in with Google' });
     const validPassword = await bcrypt.compare(password, user.password_hash);
     if (!validPassword)
       return res.status(400).json({ error: 'Invalid email or password' });
-    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    if (superAdmin && user.role !== 'admin') {
+      const updated = await pool.query("UPDATE users SET role = 'admin', is_active = TRUE, deleted_at = NULL WHERE id = $1 RETURNING *", [user.id]);
+      user = updated.rows[0];
+    }
+    const formattedUser = formatUserRow(user, adminEmailsSet);
+    const token = jwt.sign({ id: formattedUser.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
     res.json({
       message: 'Login successful',
       token,
-      user: { id: user.id, first_name: user.first_name, last_name: user.last_name, email: user.email }
+      user: formattedUser,
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -186,12 +274,12 @@ app.post('/api/login', async (req, res) => {
 app.put('/api/user/profile', authMiddleware, async (req, res) => {
   try {
     const { firstName, lastName } = req.body;
-    if (!firstName || !lastName) return res.status(400).json({ error: 'Missing fields' });
+    if (!firstName) return res.status(400).json({ error: 'Missing fields' });
     const result = await pool.query(
-      'UPDATE users SET first_name = $1, last_name = $2 WHERE id = $3 RETURNING id, first_name, last_name, email',
-      [firstName, lastName, req.user.id]
+      'UPDATE users SET first_name = $1, last_name = $2 WHERE id = $3 RETURNING *',
+      [String(firstName).trim(), String(lastName ?? '').trim(), req.user.id]
     );
-    res.json({ message: 'Profile updated', user: result.rows[0] });
+    res.json({ message: 'Profile updated', user: formatUserRow(result.rows[0], parseAdminEmails()) });
   } catch {
     res.status(500).json({ error: 'Failed to update profile' });
   }
@@ -203,7 +291,9 @@ app.put('/api/user/password', authMiddleware, async (req, res) => {
     const { oldPassword, newPassword } = req.body;
     if (!oldPassword || !newPassword) return res.status(400).json({ error: 'Missing fields' });
     const userResult = await pool.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
-    const valid = await bcrypt.compare(oldPassword, userResult.rows[0].password_hash);
+    const currentHash = userResult.rows[0]?.password_hash;
+    if (!currentHash) return res.status(400).json({ error: 'Password login is not enabled for this Google account' });
+    const valid = await bcrypt.compare(oldPassword, currentHash);
     if (!valid) return res.status(400).json({ error: 'Incorrect old password' });
     const hash = await bcrypt.hash(newPassword, 10);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.user.id]);

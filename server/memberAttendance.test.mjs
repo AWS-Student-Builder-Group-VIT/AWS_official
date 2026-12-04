@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import { PGlite } from '@electric-sql/pglite';
+
+import { createMemberAttendanceRouter } from './memberAttendanceRoutes.js';
+import { authenticateGoogleIdentity } from './rbac.js';
+
+async function createTestDb() {
+  const db = new PGlite();
+  await db.exec(`
+    CREATE TABLE users (
+      id SERIAL PRIMARY KEY,
+      first_name VARCHAR(100) NOT NULL,
+      last_name VARCHAR(100) NOT NULL DEFAULT '',
+      email VARCHAR(255) UNIQUE NOT NULL,
+      phone VARCHAR(50),
+      password_hash VARCHAR(255),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  const migrationSql = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'migrations', '001_roles_members_attendance.sql'),
+    'utf8'
+  );
+  await db.exec(migrationSql);
+
+  let tail = Promise.resolve();
+  const query = async (sql, args) => {
+    if (args && args.length > 0) return db.query(sql, args);
+    if (!sql.includes(';')) return db.query(sql, args);
+    const results = await db.exec(sql);
+    return results.at(-1) || { rows: [] };
+  };
+
+  return {
+    db,
+    pool: {
+      query,
+      async connect() {
+        const prev = tail;
+        let release;
+        tail = new Promise((r) => { release = r; });
+        await prev;
+        return { query, release: () => { if (release) release(); } };
+      },
+    },
+  };
+}
+
+async function startTestApp(pool) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createMemberAttendanceRouter(pool));
+
+  const server = await new Promise((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test('Google RBAC linking, ALLOW_UNKNOWN_EMAILS, and super admin enforcement', async () => {
+  const { db, pool } = await createTestDb();
+  try {
+    // 1. Unknown email blocked when ALLOW_UNKNOWN_EMAILS=false
+    await assert.rejects(
+      () =>
+        authenticateGoogleIdentity({
+          pool,
+          identity: { email: 'stranger@gmail.com', googleId: 'g-1', name: 'Stranger', givenName: 'Stranger', familyName: '' },
+          adminEmailsRaw: 'superadmin@gmail.com',
+          allowUnknownRaw: 'false',
+        }),
+      (err) => err.status === 403 && err.message === "You don't have access. Contact the admin."
+    );
+
+    // 2. Super admin allowed even when ALLOW_UNKNOWN_EMAILS=false and case differs
+    const superAdmin = await authenticateGoogleIdentity({
+      pool,
+      identity: { email: 'SuperAdmin@gmail.com', googleId: 'g-super', name: 'Super Admin', givenName: 'Super', familyName: 'Admin' },
+      adminEmailsRaw: 'superadmin@gmail.com',
+      allowUnknownRaw: 'false',
+    });
+    assert.equal(superAdmin.role, 'admin');
+    assert.equal(superAdmin.is_super_admin, true);
+    assert.equal(superAdmin.email, 'superadmin@gmail.com');
+
+    // 3. Unknown email allowed as member when ALLOW_UNKNOWN_EMAILS=true
+    const newMember = await authenticateGoogleIdentity({
+      pool,
+      identity: { email: 'walkin@gmail.com', googleId: 'g-walkin', name: 'Walk In', givenName: 'Walk', familyName: 'In' },
+      adminEmailsRaw: 'superadmin@gmail.com',
+      allowUnknownRaw: 'true',
+    });
+    assert.equal(newMember.role, 'member');
+    assert.equal(newMember.is_super_admin, false);
+
+    // 4. Pre-registered member links google_id automatically on first sign-in even when ALLOW_UNKNOWN_EMAILS=false
+    await pool.query(
+      `INSERT INTO users (first_name, last_name, email, domain, role, is_active)
+       VALUES ('Pre', 'Reg', 'prereg@gmail.com', 'Technical', 'member', TRUE)`
+    );
+    const linked = await authenticateGoogleIdentity({
+      pool,
+      identity: { email: 'PreReg@gmail.com', googleId: 'g-prereg', name: 'Pre Reg', givenName: 'Pre', familyName: 'Reg' },
+      adminEmailsRaw: 'superadmin@gmail.com',
+      allowUnknownRaw: 'false',
+    });
+    assert.equal(linked.domain, 'Technical');
+    assert.equal(linked.google_id, 'g-prereg');
+    assert.equal(linked.role, 'member');
+  } finally {
+    await db.close();
+  }
+});
+
+test('RBAC endpoints: 403 for members, DB-backed immediate role updates, safety rules, and transactional attendance', async () => {
+  process.env.JWT_SECRET = 'test-jwt-secret';
+  process.env.ADMIN_EMAILS = 'abhishek.kumar529127@gmail.com';
+
+  const { db, pool } = await createTestDb();
+  const { baseUrl, close } = await startTestApp(pool);
+
+  try {
+    const adminRes = await pool.query(
+      `INSERT INTO users (first_name, last_name, email, domain, role, is_active)
+       VALUES ('Abhishek', 'Kumar', 'abhishek.kumar529127@gmail.com', 'Technical', 'admin', TRUE)
+       RETURNING id`
+    );
+    const memberRes = await pool.query(
+      `INSERT INTO users (first_name, last_name, email, domain, role, is_active)
+       VALUES ('Riya', 'Verma', 'riya@gmail.com', 'Design', 'member', TRUE)
+       RETURNING id`
+    );
+    const adminId = adminRes.rows[0].id;
+    const memberId = memberRes.rows[0].id;
+
+    const adminToken = jwt.sign({ id: adminId }, process.env.JWT_SECRET);
+    const memberToken = jwt.sign({ id: memberId }, process.env.JWT_SECRET);
+
+    // Member cannot call admin endpoints (403)
+    const forbiddenMembers = await fetch(`${baseUrl}/api/admin/members`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(forbiddenMembers.status, 403);
+
+    const forbiddenAttendance = await fetch(`${baseUrl}/api/admin/attendance?date=2026-12-01`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(forbiddenAttendance.status, 403);
+
+    // Super admin cannot be demoted or removed
+    const demoteSuper = await fetch(`${baseUrl}/api/admin/members/${adminId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(demoteSuper.status, 403);
+
+    const deleteSuper = await fetch(`${baseUrl}/api/admin/members/${adminId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(deleteSuper.status, 403);
+
+    // Promote Riya to admin -> verify role_changes audit log & immediate DB effect without re-login
+    const promoteRes = await fetch(`${baseUrl}/api/admin/members/${memberId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ role: 'admin', domain: 'Cloud & Design' }),
+    });
+    assert.equal(promoteRes.status, 200);
+    const promotedBody = await promoteRes.json();
+    assert.equal(promotedBody.member.role, 'admin');
+    assert.equal(promotedBody.member.domain, 'Cloud & Design');
+
+    const roleLog = await pool.query('SELECT * FROM role_changes WHERE target_user_id = $1', [memberId]);
+    assert.equal(roleLog.rows.length, 1);
+    assert.equal(roleLog.rows[0].old_role, 'member');
+    assert.equal(roleLog.rows[0].new_role, 'admin');
+    assert.equal(roleLog.rows[0].changed_by, adminId);
+
+    // Riya's OLD JWT immediately works for admin endpoints because role is read from DB
+    const memberNowAdmin = await fetch(`${baseUrl}/api/admin/members`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(memberNowAdmin.status, 200);
+
+    // Riya cannot demote herself
+    const selfDemote = await fetch(`${baseUrl}/api/admin/members/${memberId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(selfDemote.status, 400);
+
+    // Demote Riya back to member via super admin
+    const demoteRiya = await fetch(`${baseUrl}/api/admin/members/${memberId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(demoteRiya.status, 200);
+
+    // Save attendance transactionally
+    const saveAtt = await fetch(`${baseUrl}/api/admin/attendance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        date: '2026-12-01',
+        hasNightSlip: true,
+        nightSlipPurpose: 'Hackathon Setup',
+        overwrite: false,
+        records: [
+          { userId: adminId, status: 'present', nightSlipMissed: false },
+          { userId: memberId, status: 'absent', nightSlipMissed: true },
+        ],
+      }),
+    });
+    assert.equal(saveAtt.status, 201);
+
+    // Saving same date without overwrite returns 409 SESSION_EXISTS
+    const dupAtt = await fetch(`${baseUrl}/api/admin/attendance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        date: '2026-12-01',
+        hasNightSlip: false,
+        nightSlipPurpose: '',
+        overwrite: false,
+        records: [{ userId: adminId, status: 'present', nightSlipMissed: false }],
+      }),
+    });
+    assert.equal(dupAtt.status, 409);
+
+    // Member portal (/api/me) only returns Riya's own record
+    const meRes = await fetch(`${baseUrl}/api/me`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(meRes.status, 200);
+    const meBody = await meRes.json();
+    assert.equal(meBody.user.id, memberId);
+    assert.equal(meBody.summary.totalAbsent, 1);
+    assert.equal(meBody.summary.nightSlipsMissed, 1);
+    assert.equal(meBody.absentDates[0].date, '2026-12-01');
+    assert.equal(meBody.nightSlipsMissed[0].purpose, 'Hackathon Setup');
+
+    // Soft-delete Riya -> attendance history preserved, but login/me denied
+    const softDelete = await fetch(`${baseUrl}/api/admin/members/${memberId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(softDelete.status, 200);
+
+    const historyCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM attendance_records WHERE user_id = $1', [memberId]);
+    assert.equal(historyCount.rows[0].cnt, 1);
+
+    const deletedMe = await fetch(`${baseUrl}/api/me`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(deletedMe.status, 403);
+  } finally {
+    await close();
+    await db.close();
+  }
+});

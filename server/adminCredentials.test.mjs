@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { secretMatches } from './recruitmentRoutes.js';
+import { secretMatches } from './rbac.js';
 
 test('accepts only an exact credential match', () => {
   assert.equal(secretMatches('aws2026', 'aws2026'), true);
