@@ -116,11 +116,11 @@ export default function Navbar() {
       {/* Desktop CTA / User Dropdown */}
       {!user ? (
         <a
-          className="hidden md:inline-flex bg-primary-container text-background font-headline-md text-label-md px-6 py-2 hover:bg-primary transition-colors items-center gap-2 uppercase tracking-widest animate-attention group cursor-pointer ml-6"
-          href="/recruitment"
-          onClick={(e) => { e.preventDefault(); navigate('/recruitment'); }}
+          className="hidden md:inline-flex bg-primary-container text-background font-headline-md text-label-md px-6 py-2 hover:bg-primary transition-colors items-center gap-2 uppercase tracking-widest group cursor-pointer ml-6"
+          href="/login"
+          onClick={(e) => { e.preventDefault(); navigate('/login'); }}
         >
-          JOIN CLOUD
+          SIGN IN
           <span className="material-symbols-outlined text-sm inline-block group-hover:animate-arrow-swing">arrow_forward</span>
         </a>
       ) : (
@@ -210,11 +210,11 @@ export default function Navbar() {
 
             {!user ? (
               <a
-                className="bg-primary-container text-background font-headline-md text-label-md px-6 py-2 hover:bg-primary transition-colors items-center gap-2 uppercase tracking-widest inline-flex animate-attention group cursor-pointer w-max"
-                href="/recruitment"
-                onClick={(e) => { e.preventDefault(); setMobileOpen(false); navigate('/recruitment'); }}
+                className="bg-primary-container text-background font-headline-md text-label-md px-6 py-2 hover:bg-primary transition-colors items-center gap-2 uppercase tracking-widest inline-flex group cursor-pointer w-max"
+                href="/login"
+                onClick={(e) => { e.preventDefault(); setMobileOpen(false); navigate('/login'); }}
               >
-                JOIN CLOUD
+                SIGN IN
                 <span className="material-symbols-outlined text-sm inline-block group-hover:animate-arrow-swing">arrow_forward</span>
               </a>
             ) : (

@@ -2,20 +2,12 @@ import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { GoogleLogin, GoogleOAuthProvider } from '@react-oauth/google';
-import { fetchMe, loginWithGoogle, logout, saveSession } from '../utils/auth';
+import { fetchMe, isMobileBrowser, loginWithGoogle, logout, saveSession } from '../utils/auth';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   '225205318470-pn0cdqbs39jg8b60lem10e6fs9vh72q4.apps.googleusercontent.com';
-
-function isIosBrowser() {
-  if (typeof navigator === 'undefined') return false;
-  return (
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
-}
 
 export default function LoginPage() {
   const location = useLocation();
@@ -31,7 +23,7 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(
     () => typeof window !== 'undefined' && window.location.hash.includes('google_jwt=')
   );
-  const useRedirectMode = isIosBrowser();
+  const useRedirectMode = isMobileBrowser();
   const redirectLoginUri =
     typeof window !== 'undefined' ? `${window.location.origin}/api/auth/google/redirect` : undefined;
 

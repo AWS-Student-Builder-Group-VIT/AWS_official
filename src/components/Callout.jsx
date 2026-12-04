@@ -16,10 +16,10 @@ export default function Callout() {
           </h2>
         </div>
         <Link
-          to="/recruitment"
+          to="/login"
           className="bg-background text-primary-container font-headline-md text-label-md px-8 py-4 hover:bg-white transition-all uppercase tracking-widest cursor-pointer inline-flex items-center justify-center"
         >
-          Join the Network
+          Member Sign In
         </Link>
       </div>
     </div>
