@@ -102,6 +102,7 @@ async function runDatabaseMigrations() {
       phone VARCHAR(50),
       password_hash VARCHAR(255),
       role VARCHAR(20) NOT NULL DEFAULT 'member',
+      reg_no VARCHAR(64),
       domain VARCHAR(100),
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       deleted_at TIMESTAMPTZ,
@@ -114,6 +115,7 @@ async function runDatabaseMigrations() {
     ALTER TABLE users ALTER COLUMN last_name DROP NOT NULL;
     ALTER TABLE users ALTER COLUMN last_name SET DEFAULT '';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'member';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS reg_no VARCHAR(64);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS domain VARCHAR(100);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
@@ -186,10 +188,10 @@ async function runDatabaseMigrations() {
 async function initDb() {
   const result = await initializeVersionedSchema({
     pool,
-    version: 'v13-rbac-members-attendance',
+    version: 'v14-users-reg-no',
     migrate: runDatabaseMigrations,
   });
-  console.log(result.migrated ? 'Database tables ready (migrated to v13)' : 'Database schema already ready');
+  console.log(result.migrated ? 'Database tables ready (migrated to v14)' : 'Database schema already ready');
 }
 
 // An unhandled module-scope rejection kills the whole serverless function before

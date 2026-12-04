@@ -205,7 +205,7 @@ export function createMemberAttendanceRouter(pool) {
         values.push(`%${trimmedSearch}%`);
         const idx = values.length;
         conditions.push(
-          `(LOWER(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, ''))) LIKE $${idx} OR LOWER(email) LIKE $${idx} OR LOWER(COALESCE(domain, '')) LIKE $${idx})`
+          `(LOWER(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, ''))) LIKE $${idx} OR LOWER(email) LIKE $${idx} OR LOWER(COALESCE(reg_no, '')) LIKE $${idx} OR LOWER(COALESCE(domain, '')) LIKE $${idx})`
         );
       }
 
@@ -254,9 +254,10 @@ export function createMemberAttendanceRouter(pool) {
 
   // ── Admin: Pre-register / Add Member ───────────────────────────
   router.post('/admin/members', requireAuth, requireAdmin, async (req, res) => {
-    const { name, email, domain = '', role = 'member' } = req.body ?? {};
+    const { name, email, reg_no: regNoBody, regNo: regNoCamel, domain = '', role = 'member' } = req.body ?? {};
     const cleanName = String(name ?? '').trim();
     const cleanEmail = String(email ?? '').trim().toLowerCase();
+    const cleanRegNo = String(regNoBody ?? regNoCamel ?? '').trim().toUpperCase() || null;
     const cleanDomain = String(domain ?? '').trim() || null;
     const requestedRole = String(role ?? 'member').trim().toLowerCase();
 
@@ -295,13 +296,14 @@ export function createMemberAttendanceRouter(pool) {
            SET first_name = $1,
                last_name = $2,
                email = $3,
-               domain = $4,
-               role = $5,
+               reg_no = COALESCE($4, reg_no),
+               domain = $5,
+               role = $6,
                is_active = TRUE,
                deleted_at = NULL
-           WHERE id = $6
+           WHERE id = $7
            RETURNING *`,
-          [firstName, lastName, cleanEmail, cleanDomain, finalRole, existing.id]
+          [firstName, lastName, cleanEmail, cleanRegNo, cleanDomain, finalRole, existing.id]
         );
         resultRow = reactivated.rows[0];
 
@@ -314,10 +316,10 @@ export function createMemberAttendanceRouter(pool) {
         }
       } else {
         const inserted = await client.query(
-          `INSERT INTO users (first_name, last_name, email, domain, role, is_active)
-           VALUES ($1, $2, $3, $4, $5, TRUE)
+          `INSERT INTO users (first_name, last_name, email, reg_no, domain, role, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, TRUE)
            RETURNING *`,
-          [firstName, lastName, cleanEmail, cleanDomain, finalRole]
+          [firstName, lastName, cleanEmail, cleanRegNo, cleanDomain, finalRole]
         );
         resultRow = inserted.rows[0];
       }
@@ -336,6 +338,164 @@ export function createMemberAttendanceRouter(pool) {
     }
   });
 
+  // ── Admin: Sync & Auto-Create Members from Uploaded Attendance Sheet ──
+  router.post('/admin/members/sync-upload', requireAuth, requireAdmin, async (req, res) => {
+    const { entries } = req.body ?? {};
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return res.status(400).json({ error: 'Uploaded entries list cannot be empty' });
+    }
+
+    const adminEmailsSet = parseAdminEmails();
+    const client = await pool.connect();
+
+    try {
+      await client.query('BEGIN');
+      const existingUsersRes = await client.query('SELECT * FROM users FOR UPDATE');
+
+      const byEmail = new Map();
+      const byRegNo = new Map();
+      const byName = new Map();
+
+      const indexUser = (row) => {
+        const emailKey = String(row.email || '').trim().toLowerCase();
+        if (emailKey) byEmail.set(emailKey, row);
+
+        const regKey = String(row.reg_no || '').trim().toLowerCase();
+        if (regKey) byRegNo.set(regKey, row);
+
+        const nameKey = [row.first_name, row.last_name]
+          .filter(Boolean)
+          .join(' ')
+          .trim()
+          .replace(/\s+/g, ' ')
+          .toLowerCase();
+        if (nameKey) {
+          const arr = byName.get(nameKey) || [];
+          arr.push(row);
+          byName.set(nameKey, arr);
+        }
+      };
+
+      for (const row of existingUsersRes.rows) {
+        indexUser(row);
+      }
+
+      const createdMembers = [];
+      const matchedEntries = [];
+      const unmatchedEntries = [];
+      const inactiveSkipped = [];
+      const seenMemberIds = new Set();
+
+      for (const rawEntry of entries) {
+        const cleanName = String(rawEntry?.name ?? '').trim().replace(/\s+/g, ' ');
+        const cleanEmail = String(rawEntry?.email ?? '').trim().toLowerCase();
+        const cleanRegNo = String(rawEntry?.regNo ?? rawEntry?.reg_no ?? '').trim().toUpperCase();
+        const cleanDomain = String(rawEntry?.domain ?? '').trim();
+
+        let existing = null;
+        if (cleanEmail && byEmail.has(cleanEmail)) {
+          existing = byEmail.get(cleanEmail);
+        } else if (cleanRegNo && byRegNo.has(cleanRegNo.toLowerCase())) {
+          existing = byRegNo.get(cleanRegNo.toLowerCase());
+        } else if (cleanName) {
+          const candidates = byName.get(cleanName.toLowerCase()) || [];
+          if (candidates.length === 1) {
+            existing = candidates[0];
+          }
+        }
+
+        if (existing) {
+          if (!existing.is_active || existing.deleted_at !== null) {
+            inactiveSkipped.push({
+              name: cleanName || existing.email,
+              email: cleanEmail || existing.email,
+              regNo: cleanRegNo || existing.reg_no || '',
+            });
+            continue;
+          }
+
+          if (seenMemberIds.has(existing.id)) continue;
+
+          // Backfill reg_no or domain if missing in DB and present in sheet
+          const shouldSetRegNo = cleanRegNo && !String(existing.reg_no || '').trim();
+          const shouldSetDomain = cleanDomain && !String(existing.domain || '').trim();
+          if (shouldSetRegNo || shouldSetDomain) {
+            const updatedRes = await client.query(
+              `UPDATE users
+               SET reg_no = COALESCE(NULLIF(TRIM(reg_no), ''), $1),
+                   domain = COALESCE(NULLIF(TRIM(domain), ''), $2)
+               WHERE id = $3
+               RETURNING *`,
+              [cleanRegNo || null, cleanDomain || null, existing.id]
+            );
+            existing = updatedRes.rows[0];
+            indexUser(existing);
+          }
+
+          seenMemberIds.add(existing.id);
+          matchedEntries.push({
+            uploadedName: cleanName || cleanEmail || cleanRegNo,
+            member: formatUserRow(existing, adminEmailsSet),
+            isNew: false,
+          });
+          continue;
+        }
+
+        // Not found in DB: if valid email exists, auto-create as 'member' (or super admin if in ADMIN_EMAILS)
+        if (EMAIL_REGEX.test(cleanEmail)) {
+          const displayName = cleanName || cleanEmail.split('@')[0];
+          const { firstName, lastName } = splitFullName(displayName);
+          const role = isSuperAdminEmail(cleanEmail, adminEmailsSet) ? 'admin' : 'member';
+
+          const insertedRes = await client.query(
+            `INSERT INTO users (first_name, last_name, email, reg_no, domain, role, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+             RETURNING *`,
+            [
+              firstName,
+              lastName,
+              cleanEmail,
+              cleanRegNo || null,
+              cleanDomain || null,
+              role,
+            ]
+          );
+          const createdRow = insertedRes.rows[0];
+          indexUser(createdRow);
+          seenMemberIds.add(createdRow.id);
+
+          const formatted = formatUserRow(createdRow, adminEmailsSet);
+          createdMembers.push(formatted);
+          matchedEntries.push({
+            uploadedName: displayName,
+            member: formatted,
+            isNew: true,
+          });
+        } else if (cleanName || cleanRegNo) {
+          unmatchedEntries.push({
+            uploadedName: cleanName || cleanRegNo,
+            regNo: cleanRegNo,
+            email: cleanEmail,
+          });
+        }
+      }
+
+      await client.query('COMMIT');
+      return res.json({
+        createdMembers,
+        matchedEntries,
+        unmatchedEntries,
+        inactiveSkipped,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      console.error('POST /api/admin/members/sync-upload error:', error);
+      return res.status(500).json({ error: 'Failed to sync uploaded members with database' });
+    } finally {
+      client.release();
+    }
+  });
+
   // ── Admin: Update Member (role, name, domain, is_active) ───────
   router.patch('/admin/members/:id', requireAuth, requireAdmin, async (req, res) => {
     const memberId = Number(req.params.id);
@@ -343,7 +503,7 @@ export function createMemberAttendanceRouter(pool) {
       return res.status(400).json({ error: 'Invalid member ID' });
     }
 
-    const { role, name, domain, is_active: isActive } = req.body ?? {};
+    const { role, name, reg_no: regNoBody, regNo: regNoCamel, domain, is_active: isActive } = req.body ?? {};
     if (role !== undefined && !['admin', 'member'].includes(role)) {
       return res.status(400).json({ error: 'Role must be admin or member' });
     }
@@ -417,6 +577,8 @@ export function createMemberAttendanceRouter(pool) {
         nextLastName = split.lastName;
       }
 
+      const regNoInput = regNoBody !== undefined ? regNoBody : regNoCamel;
+      const nextRegNo = regNoInput !== undefined ? (String(regNoInput ?? '').trim().toUpperCase() || null) : target.reg_no;
       const nextDomain = domain !== undefined ? (String(domain ?? '').trim() || null) : target.domain;
       const nextRole = targetIsSuperAdmin ? 'admin' : (role !== undefined ? role : target.role);
       const nextIsActive = targetIsSuperAdmin ? true : (isActive !== undefined ? isActive : target.is_active);
@@ -426,13 +588,14 @@ export function createMemberAttendanceRouter(pool) {
         `UPDATE users
          SET first_name = $1,
              last_name = $2,
-             domain = $3,
-             role = $4,
-             is_active = $5,
-             deleted_at = $6
-         WHERE id = $7
+             reg_no = $3,
+             domain = $4,
+             role = $5,
+             is_active = $6,
+             deleted_at = $7
+         WHERE id = $8
          RETURNING *`,
-        [nextFirstName, nextLastName, nextDomain, nextRole, nextIsActive, nextDeletedAt, target.id]
+        [nextFirstName, nextLastName, nextRegNo, nextDomain, nextRole, nextIsActive, nextDeletedAt, target.id]
       );
 
       if (role !== undefined && nextRole !== target.role) {
@@ -548,6 +711,7 @@ export function createMemberAttendanceRouter(pool) {
                 u.first_name,
                 u.last_name,
                 u.email,
+                u.reg_no,
                 u.domain
          FROM attendance_records ar
          JOIN users u ON u.id = ar.user_id
@@ -571,6 +735,7 @@ export function createMemberAttendanceRouter(pool) {
           userId: r.user_id,
           name: [r.first_name, r.last_name].filter(Boolean).join(' ').trim() || r.email,
           email: r.email,
+          regNo: r.reg_no || '',
           domain: r.domain || '',
           status: r.status,
           nightSlipMissed: Boolean(r.night_slip_missed),

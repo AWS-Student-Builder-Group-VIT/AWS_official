@@ -163,13 +163,23 @@ export default function MemberPortal() {
             <p className="font-mono text-xs sm:text-sm text-[#dbc2ad]">{user?.email}</p>
           </div>
 
-          <div className="border border-white/10 bg-white/5 rounded-lg px-5 py-4 min-w-[200px]">
-            <p className="font-mono text-[10px] text-[#dbc2ad] uppercase tracking-widest mb-1">
-              Registered Domain
-            </p>
-            <p className="text-lg font-semibold text-white">
-              {user?.domain ? user.domain : 'Not assigned yet'}
-            </p>
+          <div className="border border-white/10 bg-white/5 rounded-lg px-5 py-4 min-w-[220px] space-y-2">
+            <div>
+              <p className="font-mono text-[10px] text-[#dbc2ad] uppercase tracking-widest mb-0.5">
+                Registered Domain
+              </p>
+              <p className="text-lg font-semibold text-white">
+                {user?.domain ? user.domain : 'Not assigned yet'}
+              </p>
+            </div>
+            {user?.reg_no && (
+              <div className="pt-2 border-t border-white/10">
+                <p className="font-mono text-[10px] text-[#dbc2ad] uppercase tracking-widest mb-0.5">
+                  Reg No
+                </p>
+                <p className="font-mono text-sm text-[#FF9900]">{user.reg_no}</p>
+              </div>
+            )}
           </div>
         </section>
 

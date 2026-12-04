@@ -72,6 +72,7 @@ export function formatUserRow(row, adminEmailsSet = parseAdminEmails()) {
     last_name: row.last_name || '',
     name: combineName(row.first_name, row.last_name) || row.email,
     email: String(row.email || '').toLowerCase(),
+    reg_no: row.reg_no || '',
     domain: row.domain || '',
     role: superAdmin ? 'admin' : (row.role === 'admin' ? 'admin' : 'member'),
     is_active: Boolean(row.is_active),

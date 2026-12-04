@@ -554,6 +554,15 @@ export async function createAdminMember(payload) {
   return res.ok ? { ok: true, member: res.data.member } : res;
 }
 
+/** Admin: match and auto-create members from an uploaded attendance sheet */
+export async function syncUploadedMembers(entries) {
+  const res = await authedRequest('/api/admin/members/sync-upload', {
+    method: 'POST',
+    body: JSON.stringify({ entries }),
+  });
+  return res.ok ? { ok: true, ...res.data } : res;
+}
+
 /** Admin: update member role, name, domain, or active state */
 export async function updateAdminMember(id, payload) {
   const res = await authedRequest(`/api/admin/members/${id}`, {

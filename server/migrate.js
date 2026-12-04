@@ -11,16 +11,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function runMigration() {
-  const migrationPath = path.join(__dirname, 'migrations', '001_roles_members_attendance.sql');
-  const sql = fs.readFileSync(migrationPath, 'utf8');
+  const migrationsDir = path.join(__dirname, 'migrations');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
 
-  console.log('Running migration: 001_roles_members_attendance.sql ...');
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(sql);
+    for (const file of files) {
+      console.log(`Running migration: ${file} ...`);
+      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+      await client.query(sql);
+    }
     await client.query('COMMIT');
-    console.log('Migration completed successfully.');
+    console.log('All migrations completed successfully.');
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Migration failed:', error);

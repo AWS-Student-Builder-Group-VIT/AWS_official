@@ -3,8 +3,10 @@ import test from 'node:test';
 import * as XLSX from 'xlsx';
 
 import {
+  extractEntriesFromRows,
   extractNamesFromRows,
   matchNamesToMembers,
+  parseAttendanceEntries,
   parseAttendanceFile,
   parseAttendanceText,
 } from './attendanceParser.js';
@@ -44,4 +46,32 @@ test('parses xlsx workbook with SheetJS and matches members case-insensitively',
   assert.equal(matched[1].matchedMember, null);
 
   assert.deepEqual(extractNamesFromRows([['Name'], ['  Tanisha  ']]), ['Tanisha']);
+});
+
+test('extracts reg no, email, and name entries from xlsx and rows', async () => {
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Reg No', 'Email Address', 'Name', 'Domain'],
+    ['23bce1001', 'new.member@gmail.com', 'New Member', 'Technical'],
+    ['23bce1002', 'second@gmail.com', 'Second Member', ''],
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet, 'Roster');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+  const entries = await parseAttendanceEntries({
+    name: 'roster.xlsx',
+    arrayBuffer: async () => buf,
+  });
+
+  assert.deepEqual(entries, [
+    { name: 'New Member', email: 'new.member@gmail.com', regNo: '23BCE1001', domain: 'Technical' },
+    { name: 'Second Member', email: 'second@gmail.com', regNo: '23BCE1002', domain: '' },
+  ]);
+
+  const headerless = extractEntriesFromRows([
+    ['23BCE9999', 'auto@gmail.com', 'Auto Person'],
+  ]);
+  assert.deepEqual(headerless, [
+    { name: 'Auto Person', email: 'auto@gmail.com', regNo: '23BCE9999', domain: '' },
+  ]);
 });
