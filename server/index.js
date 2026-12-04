@@ -11,6 +11,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createMemberAttendanceRouter, createRequireAuth } from './memberAttendanceRoutes.js';
 import { formatUserRow, isAllowUnknownEmails, isSuperAdminEmail, parseAdminEmails } from './rbac.js';
+import { registerSeoRoutes } from './sitemap.js';
 
 // The workspace keeps a single .env.local at the repository root; plain
 // .env is loaded afterwards so it can fill any gaps without overriding.
@@ -47,6 +48,9 @@ app.use(express.urlencoded({ extended: true, limit: '35mb' }));
 
 // ── Role-based Member, Auth & Attendance API ──────────────────
 app.use('/api', createMemberAttendanceRouter(pool));
+
+// ── SEO (sitemap.xml & robots.txt) ────────────────────────────
+registerSeoRoutes(app);
 
 
 // ── Auth middleware ───────────────────────────────────────────

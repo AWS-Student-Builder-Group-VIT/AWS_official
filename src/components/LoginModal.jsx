@@ -10,6 +10,8 @@ const GOOGLE_CLIENT_ID =
   '225205318470-pn0cdqbs39jg8b60lem10e6fs9vh72q4.apps.googleusercontent.com';
 
 export default function LoginModal({ isOpen, onClose }) {
+  const useRedirectMode =
+    import.meta.env.VITE_GOOGLE_REDIRECT_MODE === 'true' && isMobileBrowser();
   const navigate = useNavigate();
   const [tab, setTab] = useState('login');
   const [showPwd, setShowPwd] = useState(false);
@@ -166,9 +168,9 @@ export default function LoginModal({ isOpen, onClose }) {
                     width="300"
                     text="continue_with"
                     itp_support
-                    ux_mode={isMobileBrowser() ? 'redirect' : 'popup'}
+                    ux_mode={useRedirectMode ? 'redirect' : 'popup'}
                     login_uri={
-                      isMobileBrowser() && typeof window !== 'undefined'
+                      useRedirectMode && typeof window !== 'undefined'
                         ? `${window.location.origin}/api/auth/google/redirect`
                         : undefined
                     }
