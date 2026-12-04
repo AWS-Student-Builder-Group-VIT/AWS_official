@@ -98,8 +98,10 @@ export function initDevToolsGuard() {
     }
   };
 
-  // Run detection every 2 seconds (lightweight when DevTools is closed)
-  setInterval(detectDevTools, 2000);
+  // Run detection every 2 seconds on desktop pointer devices (avoids false triggers on mobile Safari/low-power mode)
+  if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
+    setInterval(detectDevTools, 2000);
+  }
 
   // ── Disable console methods (make them no-ops) ────────────
   // This deters casual users from running scripts in the console

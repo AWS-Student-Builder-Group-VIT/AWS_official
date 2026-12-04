@@ -113,6 +113,27 @@ export function createMemberAttendanceRouter(pool) {
     }
   });
 
+  // ── Google Sign-In redirect callback (mobile / iOS Safari ux_mode="redirect") ──
+  router.post('/auth/google/redirect', async (req, res) => {
+    try {
+      const { credential } = req.body ?? {};
+      const identity = await verifyGoogleIdToken(credential);
+      const user = await authenticateGoogleIdentity({ pool, identity });
+      const token = jwt.sign({ id: user.id }, getJwtSecret(), { expiresIn: '7d' });
+      return res.redirect(303, `/login#google_jwt=${encodeURIComponent(token)}`);
+    } catch (error) {
+      if ((error.status || 500) >= 500) {
+        console.error('Google redirect auth error:', error);
+      }
+      const msg = encodeURIComponent(error.message || 'Google sign-in failed');
+      return res.redirect(303, `/login#auth_error=${msg}`);
+    }
+  });
+
+  router.get('/auth/google/redirect', (req, res) => {
+    return res.redirect(302, '/login');
+  });
+
   // ── Logged-in Member Portal (/api/me) ──────────────────────────
   router.get('/me', requireAuth, async (req, res) => {
     try {
