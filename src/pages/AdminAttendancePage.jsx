@@ -4,8 +4,9 @@ import {
   fetchAdminMembers,
   fetchAttendanceSession,
   saveAttendanceSession,
+  syncUploadedMembers,
 } from '../utils/auth';
-import { matchNamesToMembers, parseAttendanceFile } from '../utils/attendanceParser';
+import { parseAttendanceEntries } from '../utils/attendanceParser';
 
 function getTodayIsoDate() {
   const now = new Date();
@@ -27,6 +28,8 @@ export default function AdminAttendancePage() {
   const [rows, setRows] = useState([]);
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [parseError, setParseError] = useState('');
+  const [syncingUpload, setSyncingUpload] = useState(false);
+  const [uploadSyncNotice, setUploadSyncNotice] = useState(null); // { createdMembers, matchedCount, inactiveSkipped }
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
@@ -95,6 +98,7 @@ export default function AdminAttendancePage() {
         id: rec.userId,
         name: rec.name,
         email: rec.email,
+        reg_no: rec.regNo || '',
         domain: rec.domain || '',
       },
       status: rec.status === 'absent' ? 'absent' : 'present',
@@ -126,16 +130,64 @@ export default function AdminAttendancePage() {
     setParseError('');
     setSaveMessage('');
     setSaveError('');
+    setUploadSyncNotice(null);
 
     try {
-      const names = await parseAttendanceFile(file);
-      if (names.length === 0) {
-        setParseError('No member names were found in the uploaded file.');
+      const entries = await parseAttendanceEntries(file);
+      if (entries.length === 0) {
+        setParseError('No member entries were found in the uploaded file.');
         return;
       }
+
+      setSyncingUpload(true);
+      const syncRes = await syncUploadedMembers(entries);
+      setSyncingUpload(false);
+
+      if (!syncRes.ok) {
+        setParseError(syncRes.error || 'Could not match or create members from uploaded file.');
+        return;
+      }
+
+      const createdMembers = syncRes.createdMembers || [];
+      const matchedEntries = syncRes.matchedEntries || [];
+      const unmatchedEntries = syncRes.unmatchedEntries || [];
+      const inactiveSkipped = syncRes.inactiveSkipped || [];
+
+      if (createdMembers.length > 0) {
+        const refreshed = await fetchAdminMembers({ status: 'active' });
+        if (refreshed.ok) {
+          setActiveMembers(refreshed.members);
+        }
+      }
+
+      const nextRows = [
+        ...matchedEntries.map((item, idx) => ({
+          rowKey: `matched-${item.member.id}-${idx}`,
+          uploadedName: item.uploadedName,
+          matchedMember: item.member,
+          isNew: Boolean(item.isNew),
+          status: 'present',
+          nightSlipMissed: false,
+        })),
+        ...unmatchedEntries.map((item, idx) => ({
+          rowKey: `unmatched-${idx}-${item.uploadedName}`,
+          uploadedName: item.uploadedName,
+          matchedMember: null,
+          isNew: false,
+          status: 'present',
+          nightSlipMissed: false,
+        })),
+      ];
+
       setUploadedFileName(file.name);
-      setRows(matchNamesToMembers(names, activeMembers));
+      setRows(nextRows);
+      setUploadSyncNotice({
+        createdMembers,
+        matchedCount: matchedEntries.length,
+        inactiveSkipped,
+      });
     } catch (err) {
+      setSyncingUpload(false);
       setParseError(err?.message || 'Could not parse the uploaded file. Please upload a valid .xlsx, .csv, or .txt file.');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -449,15 +501,18 @@ export default function AdminAttendancePage() {
             <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-white/25 hover:border-[#FF9900] bg-white/[0.02] hover:bg-[#FF9900]/5 rounded-lg p-5 cursor-pointer transition-colors text-center">
               <span className="material-symbols-outlined text-2xl text-[#FF9900]">upload_file</span>
               <span className="text-sm font-medium text-white">
-                Upload .xlsx, .csv, or .txt file
+                {syncingUpload ? 'Syncing members with database...' : 'Upload .xlsx, .csv, or .txt file'}
               </span>
               <span className="font-mono text-[11px] text-white/50">
-                {uploadedFileName ? `Loaded: ${uploadedFileName}` : 'Extracts member names automatically'}
+                {uploadedFileName
+                  ? `Loaded: ${uploadedFileName}`
+                  : 'Include Reg No, Email & Name to auto-register new members'}
               </span>
               <input
                 ref={fileInputRef}
                 type="file"
                 accept=".xlsx,.xls,.csv,.txt"
+                disabled={syncingUpload}
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -479,6 +534,63 @@ export default function AdminAttendancePage() {
             )}
           </div>
         </section>
+
+        {/* Auto-Created New Members Notification */}
+        {uploadSyncNotice && (
+          <section
+            className={`border rounded-xl p-5 space-y-3 ${
+              uploadSyncNotice.createdMembers.length > 0
+                ? 'border-[#FF9900]/45 bg-[#FF9900]/10'
+                : 'border-emerald-500/35 bg-emerald-500/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`material-symbols-outlined ${
+                    uploadSyncNotice.createdMembers.length > 0 ? 'text-[#FF9900]' : 'text-emerald-300'
+                  }`}
+                >
+                  {uploadSyncNotice.createdMembers.length > 0 ? 'person_add' : 'how_to_reg'}
+                </span>
+                <h2 className="font-mono text-sm font-bold text-white">
+                  {uploadSyncNotice.createdMembers.length > 0
+                    ? `New member(s) detected: ${uploadSyncNotice.createdMembers.length} member account(s) auto-created with role "member"`
+                    : `All ${uploadSyncNotice.matchedCount} uploaded member(s) matched existing accounts (0 new members)`}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUploadSyncNotice(null)}
+                className="font-mono text-xs text-white/60 hover:text-white cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+
+            {uploadSyncNotice.createdMembers.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {uploadSyncNotice.createdMembers.map((m) => (
+                  <span
+                    key={m.id}
+                    className="inline-flex items-center gap-2 bg-[#111318] border border-[#FF9900]/35 px-3 py-1.5 rounded-lg font-mono text-xs text-white"
+                  >
+                    <span className="text-[#FF9900] font-semibold">{m.name}</span>
+                    {m.reg_no && <span className="text-white/60">({m.reg_no})</span>}
+                    <span className="text-white/50">{m.email}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {uploadSyncNotice.inactiveSkipped.length > 0 && (
+              <p className="font-mono text-xs text-amber-300">
+                Skipped {uploadSyncNotice.inactiveSkipped.length} deactivated member(s):{' '}
+                {uploadSyncNotice.inactiveSkipped.map((s) => s.email || s.name).join(', ')}
+              </p>
+            )}
+          </section>
+        )}
 
         {/* Unmatched Names Resolution Panel */}
         {unmatchedRows.length > 0 && (
@@ -637,6 +749,7 @@ export default function AdminAttendancePage() {
                   <tr className="border-b border-white/10 bg-white/[0.02] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
                     <th className="py-3 px-4">#</th>
                     <th className="py-3 px-4">Member</th>
+                    <th className="py-3 px-4">Reg No</th>
                     <th className="py-3 px-4">Domain</th>
                     <th className="py-3 px-4">Attendance (Present / Absent)</th>
                     {hasNightSlip && <th className="py-3 px-4">Night Slip Missed</th>}
@@ -660,6 +773,11 @@ export default function AdminAttendancePage() {
                             <div>
                               <p className="text-sm font-medium text-white">
                                 {row.matchedMember.name}
+                                {row.isNew && (
+                                  <span className="ml-2 font-mono text-[10px] uppercase text-[#FF9900] bg-[#FF9900]/15 border border-[#FF9900]/35 px-1.5 py-0.5 rounded">
+                                    New Member
+                                  </span>
+                                )}
                                 {isDuplicate && (
                                   <span className="ml-2 font-mono text-[10px] text-red-300 bg-red-500/20 px-1.5 py-0.5 rounded">
                                     Duplicate
@@ -681,6 +799,9 @@ export default function AdminAttendancePage() {
                               <p className="font-mono text-[11px] text-red-400">Unmatched</p>
                             </div>
                           )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-white/75">
+                          {row.matchedMember?.reg_no || '—'}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-[#dbc2ad]">
                           {row.matchedMember?.domain || '—'}

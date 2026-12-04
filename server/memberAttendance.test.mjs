@@ -23,11 +23,16 @@ async function createTestDb() {
     );
   `);
 
-  const migrationSql = fs.readFileSync(
+  const migration001 = fs.readFileSync(
     path.join(process.cwd(), 'server', 'migrations', '001_roles_members_attendance.sql'),
     'utf8'
   );
-  await db.exec(migrationSql);
+  const migration002 = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'migrations', '002_add_reg_no_to_users.sql'),
+    'utf8'
+  );
+  await db.exec(migration001);
+  await db.exec(migration002);
 
   let tail = Promise.resolve();
   const query = async (sql, args) => {
@@ -278,6 +283,43 @@ test('RBAC endpoints: 403 for members, DB-backed immediate role updates, safety 
     });
     assert.equal(redirectPost.status, 303);
     assert.match(redirectPost.headers.get('location') || '', /^\/login#auth_error=/);
+
+    // Sync-upload auto-creates new members on first upload, and notifies 0 new on repeat upload
+    const syncDay1 = await fetch(`${baseUrl}/api/admin/members/sync-upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        entries: [
+          { name: 'Abhishek Kumar', email: 'abhishek.kumar529127@gmail.com', regNo: '23BCE0001' },
+          { name: 'Fresh Joiner', email: 'fresh.joiner@gmail.com', regNo: '23BCE0099', domain: 'Media' },
+          { name: 'Name Only Missing', email: '', regNo: '' },
+        ],
+      }),
+    });
+    assert.equal(syncDay1.status, 200);
+    const day1Body = await syncDay1.json();
+    assert.equal(day1Body.createdMembers.length, 1);
+    assert.equal(day1Body.createdMembers[0].email, 'fresh.joiner@gmail.com');
+    assert.equal(day1Body.createdMembers[0].reg_no, '23BCE0099');
+    assert.equal(day1Body.createdMembers[0].role, 'member');
+    assert.equal(day1Body.matchedEntries.length, 2);
+    assert.equal(day1Body.unmatchedEntries.length, 1);
+
+    // Second daily upload with same members creates 0 new members
+    const syncDay2 = await fetch(`${baseUrl}/api/admin/members/sync-upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        entries: [
+          { name: 'Abhishek Kumar', email: 'abhishek.kumar529127@gmail.com', regNo: '23BCE0001' },
+          { name: 'Fresh Joiner', email: 'fresh.joiner@gmail.com', regNo: '23BCE0099', domain: 'Media' },
+        ],
+      }),
+    });
+    assert.equal(syncDay2.status, 200);
+    const day2Body = await syncDay2.json();
+    assert.equal(day2Body.createdMembers.length, 0);
+    assert.equal(day2Body.matchedEntries.length, 2);
   } finally {
     await close();
     await db.close();

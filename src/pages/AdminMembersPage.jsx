@@ -35,6 +35,7 @@ export default function AdminMembersPage() {
   // Add Member form
   const [addName, setAddName] = useState('');
   const [addEmail, setAddEmail] = useState('');
+  const [addRegNo, setAddRegNo] = useState('');
   const [addDomain, setAddDomain] = useState('');
   const [addRole, setAddRole] = useState('member');
   const [adding, setAdding] = useState(false);
@@ -90,6 +91,7 @@ export default function AdminMembersPage() {
       return (
         (m.name || '').toLowerCase().includes(q) ||
         (m.email || '').toLowerCase().includes(q) ||
+        (m.reg_no || '').toLowerCase().includes(q) ||
         (m.domain || '').toLowerCase().includes(q)
       );
     });
@@ -109,6 +111,7 @@ export default function AdminMembersPage() {
     const res = await createAdminMember({
       name: addName.trim(),
       email: addEmail.trim().toLowerCase(),
+      reg_no: addRegNo.trim().toUpperCase(),
       domain: addDomain.trim(),
       role: addRole,
     });
@@ -122,6 +125,7 @@ export default function AdminMembersPage() {
 
     setAddName('');
     setAddEmail('');
+    setAddRegNo('');
     setAddDomain('');
     setAddRole('member');
     setFeedback({ text: `Added ${res.member.name} (${res.member.email}).`, type: 'success' });
@@ -160,6 +164,7 @@ export default function AdminMembersPage() {
 
     const payload = {
       name: editingMember.name.trim(),
+      reg_no: editingMember.reg_no.trim().toUpperCase(),
       domain: editingMember.domain.trim(),
     };
     const memberId = editingMember.id;
@@ -328,6 +333,19 @@ export default function AdminMembersPage() {
 
             <div>
               <label className="font-mono text-[11px] uppercase tracking-widest text-[#dbc2ad] block mb-1.5">
+                Reg No
+              </label>
+              <input
+                type="text"
+                value={editingMember.reg_no}
+                onChange={(e) => setEditingMember((prev) => ({ ...prev, reg_no: e.target.value }))}
+                placeholder="e.g. 23BCE0001"
+                className="w-full bg-white/5 border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#FF9900]"
+              />
+            </div>
+
+            <div>
+              <label className="font-mono text-[11px] uppercase tracking-widest text-[#dbc2ad] block mb-1.5">
                 Domain
               </label>
               <input
@@ -405,7 +423,7 @@ export default function AdminMembersPage() {
             </span>
           </div>
 
-          <form onSubmit={handleAddMember} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <form onSubmit={handleAddMember} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <input
               type="text"
               value={addName}
@@ -418,6 +436,13 @@ export default function AdminMembersPage() {
               value={addEmail}
               onChange={(e) => setAddEmail(e.target.value)}
               placeholder="Gmail address"
+              className="bg-white/5 border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#FF9900] placeholder-white/30"
+            />
+            <input
+              type="text"
+              value={addRegNo}
+              onChange={(e) => setAddRegNo(e.target.value)}
+              placeholder="Reg No (optional)"
               className="bg-white/5 border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#FF9900] placeholder-white/30"
             />
             <input
@@ -509,6 +534,7 @@ export default function AdminMembersPage() {
                 <thead>
                   <tr className="border-b border-white/10 bg-white/[0.03] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
                     <th className="py-3.5 px-4">Name</th>
+                    <th className="py-3.5 px-4">Reg No</th>
                     <th className="py-3.5 px-4">Gmail</th>
                     <th className="py-3.5 px-4">Domain</th>
                     <th className="py-3.5 px-4">Role</th>
@@ -541,6 +567,9 @@ export default function AdminMembersPage() {
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs text-white/80">
+                          {member.reg_no || '—'}
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs text-[#dbc2ad]">
                           {member.email}
@@ -585,6 +614,7 @@ export default function AdminMembersPage() {
                               setEditingMember({
                                 id: member.id,
                                 name: member.name,
+                                reg_no: member.reg_no || '',
                                 domain: member.domain || '',
                                 email: member.email,
                               })
