@@ -1,5 +1,20 @@
 import { readApiResponse } from './apiResponse.js';
 
+export function isMobileBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua)) {
+    return true;
+  }
+  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) {
+    return true;
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 1024) {
+    return true;
+  }
+  return false;
+}
+
 const API_URL = import.meta.env.VITE_API_URL || '';
 
 // Session duration: 24 hours in milliseconds

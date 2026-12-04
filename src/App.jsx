@@ -152,15 +152,6 @@ export default function App() {
     { label: 'Why Us', ariaLabel: 'Why join us', link: '#why-join-us' },
     { label: 'Builders', ariaLabel: 'Meet the builders', link: '#builders' },
     { label: 'Blog', ariaLabel: 'Read our blog', link: '#blog' },
-    {
-      label: 'Join Cloud',
-      ariaLabel: 'Join Cloud recruitment',
-      link: '/recruitment',
-      onClick: (e) => {
-        e?.preventDefault();
-        navigate('/recruitment');
-      },
-    },
     ...(user
       ? [
           {
