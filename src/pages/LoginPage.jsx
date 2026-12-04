@@ -23,7 +23,8 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(
     () => typeof window !== 'undefined' && window.location.hash.includes('google_jwt=')
   );
-  const useRedirectMode = isMobileBrowser();
+  const useRedirectMode =
+    import.meta.env.VITE_GOOGLE_REDIRECT_MODE === 'true' && isMobileBrowser();
   const redirectLoginUri =
     typeof window !== 'undefined' ? `${window.location.origin}/api/auth/google/redirect` : undefined;
 

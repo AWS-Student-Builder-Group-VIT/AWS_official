@@ -4,6 +4,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/sitemap.xml", "destination": "/api?__vercel_api_path=sitemap.xml" },
+    { "source": "/robots.txt", "destination": "/api?__vercel_api_path=robots.txt" },
     { "source": "/api/:path*", "destination": "/api?__vercel_api_path=:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
