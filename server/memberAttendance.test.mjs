@@ -31,8 +31,13 @@ async function createTestDb() {
     path.join(process.cwd(), 'server', 'migrations', '002_add_reg_no_to_users.sql'),
     'utf8'
   );
+  const migration003 = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'migrations', '003_attendance_marked_by.sql'),
+    'utf8'
+  );
   await db.exec(migration001);
   await db.exec(migration002);
+  await db.exec(migration003);
 
   let tail = Promise.resolve();
   const query = async (sql, args) => {
@@ -320,6 +325,72 @@ test('RBAC endpoints: 403 for members, DB-backed immediate role updates, safety 
     const day2Body = await syncDay2.json();
     assert.equal(day2Body.createdMembers.length, 0);
     assert.equal(day2Body.matchedEntries.length, 2);
+
+    // Concurrent multi-admin row autosave tracks individual markedByName without overwriting each other
+    const admin2Insert = await pool.query(
+      `INSERT INTO users (first_name, last_name, email, role, is_active)
+       VALUES ('Ankit', 'Subedi', 'ankit.admin@gmail.com', 'admin', TRUE)
+       RETURNING id`
+    );
+    const admin2Id = admin2Insert.rows[0].id;
+    const admin2Token = jwt.sign({ id: admin2Id }, process.env.JWT_SECRET);
+    const freshJoinerId = day1Body.createdMembers[0].id;
+
+    // Admin 1 marks adminId present on 2026-12-05
+    const row1Res = await fetch(`${baseUrl}/api/admin/attendance/row`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        date: '2026-12-05',
+        userId: adminId,
+        status: 'present',
+        nightSlipMissed: false,
+        hasNightSlip: false,
+      }),
+    });
+    assert.equal(row1Res.status, 200);
+    const row1Body = await row1Res.json();
+    assert.equal(row1Body.record.markedByName, 'Abhishek Kumar');
+
+    // Admin 2 concurrently marks Fresh Joiner absent on 2026-12-05
+    const row2Res = await fetch(`${baseUrl}/api/admin/attendance/row`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin2Token}` },
+      body: JSON.stringify({
+        date: '2026-12-05',
+        userId: freshJoinerId,
+        status: 'absent',
+        nightSlipMissed: false,
+        hasNightSlip: false,
+      }),
+    });
+    assert.equal(row2Res.status, 200);
+    const row2Body = await row2Res.json();
+    assert.equal(row2Body.record.markedByName, 'Ankit Subedi');
+
+    // Both records are synced and show who marked each row
+    const syncedSessionRes = await fetch(`${baseUrl}/api/admin/attendance?date=2026-12-05`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(syncedSessionRes.status, 200);
+    const syncedSession = await syncedSessionRes.json();
+    const recAdmin1 = syncedSession.records.find((r) => r.userId === adminId);
+    const recJoiner = syncedSession.records.find((r) => r.userId === freshJoinerId);
+    assert.equal(recAdmin1.status, 'present');
+    assert.equal(recAdmin1.markedByName, 'Abhishek Kumar');
+    assert.equal(recJoiner.status, 'absent');
+    assert.equal(recJoiner.markedByName, 'Ankit Subedi');
+
+    // Recent sessions endpoint lists 2026-12-05 with summary counts
+    const sessionsRes = await fetch(`${baseUrl}/api/admin/attendance/sessions`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(sessionsRes.status, 200);
+    const sessionsBody = await sessionsRes.json();
+    const dec5 = sessionsBody.sessions.find((s) => s.date === '2026-12-05');
+    assert.ok(dec5);
+    assert.equal(dec5.presentCount, 1);
+    assert.equal(dec5.absentCount, 1);
   } finally {
     await close();
     await db.close();

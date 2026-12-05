@@ -135,9 +135,13 @@ async function runDatabaseMigrations() {
       has_night_slip BOOLEAN NOT NULL DEFAULT FALSE,
       night_slip_purpose TEXT,
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+  await pool.query(`
+    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+  `).catch(() => {});
   await pool.query(`
     CREATE TABLE IF NOT EXISTS attendance_records (
       id SERIAL PRIMARY KEY,
@@ -145,10 +149,16 @@ async function runDatabaseMigrations() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       status VARCHAR(16) NOT NULL CHECK (status IN ('present', 'absent')),
       night_slip_missed BOOLEAN NOT NULL DEFAULT FALSE,
+      marked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE (session_id, user_id)
     );
   `);
+  await pool.query(`
+    ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS marked_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+  `).catch(() => {});
   await pool.query(`
     CREATE TABLE IF NOT EXISTS role_changes (
       id SERIAL PRIMARY KEY,
@@ -192,10 +202,10 @@ async function runDatabaseMigrations() {
 async function initDb() {
   const result = await initializeVersionedSchema({
     pool,
-    version: 'v14-users-reg-no',
+    version: 'v15-attendance-marked-by',
     migrate: runDatabaseMigrations,
   });
-  console.log(result.migrated ? 'Database tables ready (migrated to v14)' : 'Database schema already ready');
+  console.log(result.migrated ? 'Database tables ready (migrated to v15)' : 'Database schema already ready');
 }
 
 // An unhandled module-scope rejection kills the whole serverless function before

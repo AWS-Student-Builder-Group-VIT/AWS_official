@@ -586,6 +586,31 @@ export async function fetchAttendanceSession(date) {
   return res.ok ? { ok: true, ...res.data } : res;
 }
 
+/** Admin: list recorded attendance sessions (optionally filtered by YYYY-MM month) */
+export async function fetchAttendanceSessions(month = '') {
+  const query = month ? `?month=${encodeURIComponent(month)}` : '';
+  const res = await authedRequest(`/api/admin/attendance/sessions${query}`);
+  return res.ok ? { ok: true, sessions: res.data.sessions || [] } : res;
+}
+
+/** Admin: autosave single attendance row (tracks marked_by) */
+export async function autosaveAttendanceRow(payload) {
+  const res = await authedRequest('/api/admin/attendance/row', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.ok ? { ok: true, ...res.data } : res;
+}
+
+/** Admin: autosave bulk status/night-slip updates (tracks marked_by) */
+export async function autosaveAttendanceBulk(payload) {
+  const res = await authedRequest('/api/admin/attendance/bulk', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.ok ? { ok: true, ...res.data } : res;
+}
+
 /** Admin: save full attendance sheet in a single DB transaction */
 export async function saveAttendanceSession(payload) {
   const res = await authedRequest('/api/admin/attendance', {

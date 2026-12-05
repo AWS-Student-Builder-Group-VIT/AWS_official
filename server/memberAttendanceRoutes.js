@@ -682,6 +682,71 @@ export function createMemberAttendanceRouter(pool) {
     }
   });
 
+  // ── Admin: List Attendance Sessions (for calendar & recent dates) ──
+  router.get('/admin/attendance/sessions', requireAuth, requireAdmin, async (req, res) => {
+    const month = String(req.query.month ?? '').trim();
+    if (month && !/^\d{4}-\d{2}$/.test(month)) {
+      return res.status(400).json({ error: 'Month must be YYYY-MM' });
+    }
+
+    const rawLimit = Number(req.query.limit ?? 60);
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 365 ? rawLimit : 60;
+
+    try {
+      const values = [];
+      let whereClause = '';
+      if (month) {
+        values.push(month);
+        whereClause = `WHERE TO_CHAR(s.date, 'YYYY-MM') = $1`;
+      }
+      values.push(limit);
+
+      const sessionsRes = await pool.query(
+        `SELECT s.id,
+                TO_CHAR(s.date, 'YYYY-MM-DD') AS date,
+                s.has_night_slip,
+                s.night_slip_purpose,
+                s.created_by,
+                s.created_at,
+                s.updated_at,
+                TRIM(CONCAT(COALESCE(creator.first_name, ''), ' ', COALESCE(creator.last_name, ''))) AS created_by_name,
+                creator.email AS created_by_email,
+                COUNT(ar.id)::int AS total_count,
+                COUNT(ar.id) FILTER (WHERE ar.status = 'present')::int AS present_count,
+                COUNT(ar.id) FILTER (WHERE ar.status = 'absent')::int AS absent_count,
+                COUNT(ar.id) FILTER (WHERE ar.night_slip_missed = TRUE)::int AS night_slip_missed_count
+         FROM attendance_sessions s
+         LEFT JOIN attendance_records ar ON ar.session_id = s.id
+         LEFT JOIN users creator ON creator.id = s.created_by
+         ${whereClause}
+         GROUP BY s.id, creator.first_name, creator.last_name, creator.email
+         ORDER BY s.date DESC
+         LIMIT $${values.length}`,
+        values
+      );
+
+      return res.json({
+        sessions: sessionsRes.rows.map((s) => ({
+          id: s.id,
+          date: s.date,
+          hasNightSlip: Boolean(s.has_night_slip),
+          nightSlipPurpose: s.night_slip_purpose || '',
+          createdBy: s.created_by,
+          createdByName: s.created_by_name || s.created_by_email || '',
+          createdAt: s.created_at,
+          updatedAt: s.updated_at || s.created_at,
+          totalCount: s.total_count,
+          presentCount: s.present_count,
+          absentCount: s.absent_count,
+          nightSlipMissedCount: s.night_slip_missed_count,
+        })),
+      });
+    } catch (error) {
+      console.error('GET /api/admin/attendance/sessions error:', error);
+      return res.status(500).json({ error: 'Failed to fetch recent attendance sessions' });
+    }
+  });
+
   // ── Admin: Load Attendance Session by Date ─────────────────────
   router.get('/admin/attendance', requireAuth, requireAdmin, async (req, res) => {
     const date = String(req.query.date ?? '').trim();
@@ -691,9 +756,18 @@ export function createMemberAttendanceRouter(pool) {
 
     try {
       const sessionRes = await pool.query(
-        `SELECT id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at
-         FROM attendance_sessions
-         WHERE date = $1::date
+        `SELECT s.id,
+                TO_CHAR(s.date, 'YYYY-MM-DD') AS date,
+                s.has_night_slip,
+                s.night_slip_purpose,
+                s.created_by,
+                s.created_at,
+                s.updated_at,
+                TRIM(CONCAT(COALESCE(creator.first_name, ''), ' ', COALESCE(creator.last_name, ''))) AS created_by_name,
+                creator.email AS created_by_email
+         FROM attendance_sessions s
+         LEFT JOIN users creator ON creator.id = s.created_by
+         WHERE s.date = $1::date
          LIMIT 1`,
         [date]
       );
@@ -708,13 +782,18 @@ export function createMemberAttendanceRouter(pool) {
                 ar.user_id,
                 ar.status,
                 ar.night_slip_missed,
+                ar.marked_by,
+                ar.updated_at,
                 u.first_name,
                 u.last_name,
                 u.email,
                 u.reg_no,
-                u.domain
+                u.domain,
+                TRIM(CONCAT(COALESCE(marker.first_name, ''), ' ', COALESCE(marker.last_name, ''))) AS marked_by_name,
+                marker.email AS marked_by_email
          FROM attendance_records ar
          JOIN users u ON u.id = ar.user_id
+         LEFT JOIN users marker ON marker.id = ar.marked_by
          WHERE ar.session_id = $1
          ORDER BY LOWER(u.first_name), LOWER(u.last_name), u.id`,
         [session.id]
@@ -728,7 +807,9 @@ export function createMemberAttendanceRouter(pool) {
           hasNightSlip: Boolean(session.has_night_slip),
           nightSlipPurpose: session.night_slip_purpose || '',
           createdBy: session.created_by,
+          createdByName: session.created_by_name || session.created_by_email || '',
           createdAt: session.created_at,
+          updatedAt: session.updated_at || session.created_at,
         },
         records: recordsRes.rows.map((r) => ({
           id: r.id,
@@ -739,11 +820,222 @@ export function createMemberAttendanceRouter(pool) {
           domain: r.domain || '',
           status: r.status,
           nightSlipMissed: Boolean(r.night_slip_missed),
+          markedBy: r.marked_by || null,
+          markedByName: r.marked_by_name || r.marked_by_email || '',
+          updatedAt: r.updated_at || null,
         })),
       });
     } catch (error) {
       console.error('GET /api/admin/attendance error:', error);
       return res.status(500).json({ error: 'Failed to fetch attendance session' });
+    }
+  });
+
+  // ── Admin: Autosave / Sync Single Attendance Row ───────────────
+  router.patch('/admin/attendance/row', requireAuth, requireAdmin, async (req, res) => {
+    const {
+      date,
+      userId: rawUserId,
+      status: rawStatus,
+      nightSlipMissed: rawNightSlipMissed,
+      hasNightSlip,
+      nightSlipPurpose,
+    } = req.body ?? {};
+
+    if (!isValidIsoDate(date)) {
+      return res.status(400).json({ error: 'Valid date (YYYY-MM-DD) is required' });
+    }
+    const userId = Number(rawUserId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ error: 'Valid member userId is required' });
+    }
+    const status = String(rawStatus ?? '').trim().toLowerCase();
+    if (status !== 'present' && status !== 'absent') {
+      return res.status(400).json({ error: 'Status must be present or absent' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const userCheck = await client.query(
+        'SELECT id FROM users WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL LIMIT 1',
+        [userId]
+      );
+      if (userCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Active member not found' });
+      }
+
+      const existingRes = await client.query(
+        'SELECT * FROM attendance_sessions WHERE date = $1::date FOR UPDATE',
+        [date]
+      );
+
+      let sessionRow;
+      if (existingRes.rows.length > 0) {
+        sessionRow = existingRes.rows[0];
+        const nextHasNightSlip = typeof hasNightSlip === 'boolean' ? hasNightSlip : Boolean(sessionRow.has_night_slip);
+        const nextPurpose = nextHasNightSlip
+          ? (nightSlipPurpose !== undefined ? String(nightSlipPurpose ?? '').trim() : (sessionRow.night_slip_purpose || ''))
+          : null;
+        const updatedSession = await client.query(
+          `UPDATE attendance_sessions
+           SET has_night_slip = $1,
+               night_slip_purpose = $2,
+               updated_at = NOW()
+           WHERE id = $3
+           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at, updated_at`,
+          [nextHasNightSlip, nextPurpose || null, sessionRow.id]
+        );
+        sessionRow = updatedSession.rows[0];
+      } else {
+        const nextHasNightSlip = Boolean(hasNightSlip);
+        const nextPurpose = nextHasNightSlip ? (String(nightSlipPurpose ?? '').trim() || 'Night Slip') : null;
+        const insertedSession = await client.query(
+          `INSERT INTO attendance_sessions (date, has_night_slip, night_slip_purpose, created_by, updated_at)
+           VALUES ($1::date, $2, $3, $4, NOW())
+           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at, updated_at`,
+          [date, nextHasNightSlip, nextPurpose, req.currentUser.id]
+        );
+        sessionRow = insertedSession.rows[0];
+      }
+
+      const finalNightSlipMissed = sessionRow.has_night_slip ? Boolean(rawNightSlipMissed) : false;
+
+      const upsertedRes = await client.query(
+        `INSERT INTO attendance_records (session_id, user_id, status, night_slip_missed, marked_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (session_id, user_id) DO UPDATE
+         SET status = EXCLUDED.status,
+             night_slip_missed = EXCLUDED.night_slip_missed,
+             marked_by = EXCLUDED.marked_by,
+             updated_at = NOW()
+         RETURNING id, user_id, status, night_slip_missed, marked_by, updated_at`,
+        [sessionRow.id, userId, status, finalNightSlipMissed, req.currentUser.id]
+      );
+
+      await client.query('COMMIT');
+      const rec = upsertedRes.rows[0];
+      return res.json({
+        session: {
+          id: sessionRow.id,
+          date: sessionRow.date,
+          hasNightSlip: Boolean(sessionRow.has_night_slip),
+          nightSlipPurpose: sessionRow.night_slip_purpose || '',
+          updatedAt: sessionRow.updated_at,
+        },
+        record: {
+          id: rec.id,
+          userId: rec.user_id,
+          status: rec.status,
+          nightSlipMissed: Boolean(rec.night_slip_missed),
+          markedBy: req.currentUser.id,
+          markedByName: req.currentUser.name,
+          updatedAt: rec.updated_at,
+        },
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      console.error('PATCH /api/admin/attendance/row error:', error);
+      return res.status(500).json({ error: 'Failed to autosave attendance row' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // ── Admin: Autosave Bulk Mark All / Metadata ───────────────────
+  router.patch('/admin/attendance/bulk', requireAuth, requireAdmin, async (req, res) => {
+    const {
+      date,
+      records,
+      hasNightSlip,
+      nightSlipPurpose,
+    } = req.body ?? {};
+
+    if (!isValidIsoDate(date)) {
+      return res.status(400).json({ error: 'Valid date (YYYY-MM-DD) is required' });
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      return res.status(400).json({ error: 'At least one attendance record is required' });
+    }
+
+    const normalized = [];
+    const seen = new Set();
+    for (const r of records) {
+      const userId = Number(r?.userId);
+      const status = String(r?.status ?? '').trim().toLowerCase();
+      if (!Number.isInteger(userId) || userId <= 0 || seen.has(userId)) {
+        return res.status(400).json({ error: 'Invalid or duplicate member in bulk update' });
+      }
+      if (status !== 'present' && status !== 'absent') {
+        return res.status(400).json({ error: 'Status must be present or absent' });
+      }
+      seen.add(userId);
+      normalized.push({ userId, status, nightSlipMissed: Boolean(r?.nightSlipMissed) });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query(
+        'SELECT * FROM attendance_sessions WHERE date = $1::date FOR UPDATE',
+        [date]
+      );
+      if (existingRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Session does not exist yet for this date' });
+      }
+
+      const currentSession = existingRes.rows[0];
+      const nextHasNightSlip = typeof hasNightSlip === 'boolean' ? hasNightSlip : Boolean(currentSession.has_night_slip);
+      const nextPurpose = nextHasNightSlip
+        ? (nightSlipPurpose !== undefined ? String(nightSlipPurpose ?? '').trim() : (currentSession.night_slip_purpose || ''))
+        : null;
+
+      const updatedSession = await client.query(
+        `UPDATE attendance_sessions
+         SET has_night_slip = $1,
+             night_slip_purpose = $2,
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, updated_at`,
+        [nextHasNightSlip, nextPurpose || null, currentSession.id]
+      );
+      const sessionRow = updatedSession.rows[0];
+
+      for (const rec of normalized) {
+        await client.query(
+          `INSERT INTO attendance_records (session_id, user_id, status, night_slip_missed, marked_by, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW())
+           ON CONFLICT (session_id, user_id) DO UPDATE
+           SET status = EXCLUDED.status,
+               night_slip_missed = EXCLUDED.night_slip_missed,
+               marked_by = EXCLUDED.marked_by,
+               updated_at = NOW()`,
+          [sessionRow.id, rec.userId, rec.status, nextHasNightSlip ? rec.nightSlipMissed : false, req.currentUser.id]
+        );
+      }
+
+      await client.query('COMMIT');
+      return res.json({
+        session: {
+          id: sessionRow.id,
+          date: sessionRow.date,
+          hasNightSlip: Boolean(sessionRow.has_night_slip),
+          nightSlipPurpose: sessionRow.night_slip_purpose || '',
+          updatedAt: sessionRow.updated_at,
+        },
+        markedBy: req.currentUser.id,
+        markedByName: req.currentUser.name,
+        updatedCount: normalized.length,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      console.error('PATCH /api/admin/attendance/bulk error:', error);
+      return res.status(500).json({ error: 'Failed to bulk autosave attendance' });
+    } finally {
+      client.release();
     }
   });
 
@@ -813,6 +1105,7 @@ export function createMemberAttendanceRouter(pool) {
       );
 
       let sessionRow;
+      const previousRecordsMap = new Map();
       if (existingRes.rows.length > 0) {
         if (!overwrite) {
           await client.query('ROLLBACK');
@@ -822,32 +1115,49 @@ export function createMemberAttendanceRouter(pool) {
           });
         }
         const existingSessionId = existingRes.rows[0].id;
+        const prevRows = await client.query(
+          'SELECT user_id, status, night_slip_missed, marked_by FROM attendance_records WHERE session_id = $1',
+          [existingSessionId]
+        );
+        for (const pr of prevRows.rows) {
+          previousRecordsMap.set(pr.user_id, pr);
+        }
+
         const updatedSession = await client.query(
           `UPDATE attendance_sessions
            SET has_night_slip = $1,
                night_slip_purpose = $2,
-               created_by = $3
+               created_by = $3,
+               updated_at = NOW()
            WHERE id = $4
-           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at`,
+           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at, updated_at`,
           [hasNightSlip, cleanPurpose, req.currentUser.id, existingSessionId]
         );
         sessionRow = updatedSession.rows[0];
         await client.query('DELETE FROM attendance_records WHERE session_id = $1', [existingSessionId]);
       } else {
         const insertedSession = await client.query(
-          `INSERT INTO attendance_sessions (date, has_night_slip, night_slip_purpose, created_by)
-           VALUES ($1::date, $2, $3, $4)
-           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at`,
+          `INSERT INTO attendance_sessions (date, has_night_slip, night_slip_purpose, created_by, updated_at)
+           VALUES ($1::date, $2, $3, $4, NOW())
+           RETURNING id, TO_CHAR(date, 'YYYY-MM-DD') AS date, has_night_slip, night_slip_purpose, created_by, created_at, updated_at`,
           [date, hasNightSlip, cleanPurpose, req.currentUser.id]
         );
         sessionRow = insertedSession.rows[0];
       }
 
       for (const rec of normalizedRecords) {
+        const prev = previousRecordsMap.get(rec.userId);
+        const unchanged =
+          prev &&
+          prev.status === rec.status &&
+          Boolean(prev.night_slip_missed) === rec.nightSlipMissed &&
+          prev.marked_by;
+        const markedBy = unchanged ? prev.marked_by : req.currentUser.id;
+
         await client.query(
-          `INSERT INTO attendance_records (session_id, user_id, status, night_slip_missed)
-           VALUES ($1, $2, $3, $4)`,
-          [sessionRow.id, rec.userId, rec.status, rec.nightSlipMissed]
+          `INSERT INTO attendance_records (session_id, user_id, status, night_slip_missed, marked_by, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW())`,
+          [sessionRow.id, rec.userId, rec.status, rec.nightSlipMissed, markedBy]
         );
       }
 
@@ -861,6 +1171,7 @@ export function createMemberAttendanceRouter(pool) {
           nightSlipPurpose: sessionRow.night_slip_purpose || '',
           createdBy: sessionRow.created_by,
           createdAt: sessionRow.created_at,
+          updatedAt: sessionRow.updated_at,
         },
         recordCount: normalizedRecords.length,
       });
