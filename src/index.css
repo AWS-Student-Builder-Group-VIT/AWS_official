@@ -185,12 +185,43 @@
 
 html {
   scroll-behavior: smooth;
+  color-scheme: dark;
   scrollbar-width: none; /* Firefox */
   -ms-overflow-style: none;  /* IE and Edge */
 }
 
 html::-webkit-scrollbar {
   display: none; /* Chrome, Safari, Opera */
+}
+
+/* Custom dark AWS-themed scrollbar for inner scrollable panels & tables */
+*:not(html):not(body) {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 153, 0, 0.45) #0b0e14;
+}
+
+*:not(html):not(body)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*:not(html):not(body)::-webkit-scrollbar-track {
+  background: #0b0e14;
+  border-radius: 9999px;
+}
+
+*:not(html):not(body)::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(255, 153, 0, 0.5), rgba(255, 153, 0, 0.28));
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 153, 0, 0.2);
+}
+
+*:not(html):not(body)::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, rgba(255, 153, 0, 0.85), rgba(255, 153, 0, 0.6));
+}
+
+*:not(html):not(body)::-webkit-scrollbar-corner {
+  background: #0b0e14;
 }
 
 ::selection {
