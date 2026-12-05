@@ -222,7 +222,7 @@ export default function AdminMembersPage() {
 
   return (
     <div
-      className="min-h-screen bg-[#0A0C10] text-white"
+      className="min-h-screen bg-[#0A0C10] text-white overflow-x-clip"
       style={{
         backgroundImage:
           'linear-gradient(to right,rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,0.03) 1px,transparent 1px)',
@@ -529,33 +529,23 @@ export default function AdminMembersPage() {
               No members match the current filters.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
-                    <th className="py-3.5 px-4">Name</th>
-                    <th className="py-3.5 px-4">Reg No</th>
-                    <th className="py-3.5 px-4">Gmail</th>
-                    <th className="py-3.5 px-4">Domain</th>
-                    <th className="py-3.5 px-4">Role</th>
-                    <th className="py-3.5 px-4">Created</th>
-                    <th className="py-3.5 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {filteredMembers.map((member) => {
-                    const isActive = Boolean(member.is_active && !member.deleted_at);
-                    const isSelf = currentUser?.id === member.id;
-                    const disableRoleChange = member.is_super_admin || isSelf || !isActive;
+            <>
+              {/* Mobile Card View */}
+              <div className="md:hidden divide-y divide-white/10">
+                {filteredMembers.map((member) => {
+                  const isActive = Boolean(member.is_active && !member.deleted_at);
+                  const isSelf = currentUser?.id === member.id;
+                  const disableRoleChange = member.is_super_admin || isSelf || !isActive;
 
-                    return (
-                      <tr
-                        key={member.id}
-                        className={`hover:bg-white/[0.02] ${!isActive ? 'opacity-60' : ''}`}
-                      >
-                        <td className="py-3.5 px-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium text-white">{member.name}</span>
+                  return (
+                    <div
+                      key={member.id}
+                      className={`p-4 space-y-3 ${!isActive ? 'opacity-65' : ''}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-semibold text-white">{member.name}</span>
                             {member.is_super_admin && (
                               <span className="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-[#FF9900]/20 text-[#FF9900] border border-[#FF9900]/40">
                                 Super admin
@@ -567,47 +557,39 @@ export default function AdminMembersPage() {
                               </span>
                             )}
                           </div>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-white/80">
-                          {member.reg_no || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-[#dbc2ad]">
-                          {member.email}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-white/80">
-                          {member.domain || '—'}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <select
-                            value={member.role}
-                            disabled={disableRoleChange}
-                            title={
-                              member.is_super_admin
-                                ? 'Super admin role cannot be changed'
-                                : isSelf
-                                  ? 'You cannot demote yourself'
-                                  : undefined
+                          <p className="font-mono text-[11px] text-[#dbc2ad] break-all mt-0.5">
+                            {member.email}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-white/75">
+                        <span>Reg: {member.reg_no || '—'}</span>
+                        <span>Domain: {member.domain || '—'}</span>
+                        <span className="text-white/50">Joined: {formatCreatedDate(member.created_at)}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <select
+                          value={member.role}
+                          disabled={disableRoleChange}
+                          onChange={(e) => {
+                            const nextRole = e.target.value;
+                            if (nextRole !== member.role) {
+                              setRoleConfirm({ member, newRole: nextRole });
                             }
-                            onChange={(e) => {
-                              const nextRole = e.target.value;
-                              if (nextRole !== member.role) {
-                                setRoleConfirm({ member, newRole: nextRole });
-                              }
-                            }}
-                            className={`bg-[#0A0C10] border rounded-md px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:border-[#FF9900] ${
-                              member.role === 'admin'
-                                ? 'border-[#FF9900]/40 text-[#FF9900]'
-                                : 'border-white/15 text-white'
-                            } disabled:opacity-50 disabled:cursor-not-allowed`}
-                          >
-                            <option value="member">member</option>
-                            <option value="admin">admin</option>
-                          </select>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-white/60">
-                          {formatCreatedDate(member.created_at)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                          }}
+                          className={`bg-[#0A0C10] border rounded-md px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[#FF9900] ${
+                            member.role === 'admin'
+                              ? 'border-[#FF9900]/40 text-[#FF9900]'
+                              : 'border-white/15 text-white'
+                          } disabled:opacity-50`}
+                        >
+                          <option value="member">member</option>
+                          <option value="admin">admin</option>
+                        </select>
+
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() =>
@@ -619,7 +601,7 @@ export default function AdminMembersPage() {
                                 email: member.email,
                               })
                             }
-                            className="font-mono text-xs text-[#dbc2ad] hover:text-white border border-white/15 px-2.5 py-1 rounded cursor-pointer"
+                            className="font-mono text-xs text-[#dbc2ad] hover:text-white border border-white/15 px-3 py-1.5 rounded cursor-pointer"
                           >
                             Edit
                           </button>
@@ -629,7 +611,7 @@ export default function AdminMembersPage() {
                               type="button"
                               disabled={member.is_super_admin || isSelf}
                               onClick={() => setDeleteConfirm(member)}
-                              className="font-mono text-xs text-red-300 hover:bg-red-500/15 border border-red-500/30 px-2.5 py-1 rounded cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                              className="font-mono text-xs text-red-300 hover:bg-red-500/15 border border-red-500/30 px-3 py-1.5 rounded cursor-pointer disabled:opacity-35"
                             >
                               Remove
                             </button>
@@ -637,18 +619,140 @@ export default function AdminMembersPage() {
                             <button
                               type="button"
                               onClick={() => handleReactivate(member)}
-                              className="font-mono text-xs text-emerald-300 hover:bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded cursor-pointer"
+                              className="font-mono text-xs text-emerald-300 hover:bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 rounded cursor-pointer"
                             >
                               Reactivate
                             </button>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-white/[0.03] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
+                      <th className="py-3.5 px-4">Name</th>
+                      <th className="py-3.5 px-4">Reg No</th>
+                      <th className="py-3.5 px-4">Gmail</th>
+                      <th className="py-3.5 px-4">Domain</th>
+                      <th className="py-3.5 px-4">Role</th>
+                      <th className="py-3.5 px-4">Created</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {filteredMembers.map((member) => {
+                      const isActive = Boolean(member.is_active && !member.deleted_at);
+                      const isSelf = currentUser?.id === member.id;
+                      const disableRoleChange = member.is_super_admin || isSelf || !isActive;
+
+                      return (
+                        <tr
+                          key={member.id}
+                          className={`hover:bg-white/[0.02] ${!isActive ? 'opacity-60' : ''}`}
+                        >
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium text-white">{member.name}</span>
+                              {member.is_super_admin && (
+                                <span className="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-[#FF9900]/20 text-[#FF9900] border border-[#FF9900]/40">
+                                  Super admin
+                                </span>
+                              )}
+                              {!isActive && (
+                                <span className="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
+                                  Deactivated
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-white/80">
+                            {member.reg_no || '—'}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-[#dbc2ad]">
+                            {member.email}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-white/80">
+                            {member.domain || '—'}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <select
+                              value={member.role}
+                              disabled={disableRoleChange}
+                              title={
+                                member.is_super_admin
+                                  ? 'Super admin role cannot be changed'
+                                  : isSelf
+                                    ? 'You cannot demote yourself'
+                                    : undefined
+                              }
+                              onChange={(e) => {
+                                const nextRole = e.target.value;
+                                if (nextRole !== member.role) {
+                                  setRoleConfirm({ member, newRole: nextRole });
+                                }
+                              }}
+                              className={`bg-[#0A0C10] border rounded-md px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:border-[#FF9900] ${
+                                member.role === 'admin'
+                                  ? 'border-[#FF9900]/40 text-[#FF9900]'
+                                  : 'border-white/15 text-white'
+                              } disabled:opacity-50 disabled:cursor-not-allowed`}
+                            >
+                              <option value="member">member</option>
+                              <option value="admin">admin</option>
+                            </select>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-white/60">
+                            {formatCreatedDate(member.created_at)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingMember({
+                                  id: member.id,
+                                  name: member.name,
+                                  reg_no: member.reg_no || '',
+                                  domain: member.domain || '',
+                                  email: member.email,
+                                })
+                              }
+                              className="font-mono text-xs text-[#dbc2ad] hover:text-white border border-white/15 px-2.5 py-1 rounded cursor-pointer"
+                            >
+                              Edit
+                            </button>
+
+                            {isActive ? (
+                              <button
+                                type="button"
+                                disabled={member.is_super_admin || isSelf}
+                                onClick={() => setDeleteConfirm(member)}
+                                className="font-mono text-xs text-red-300 hover:bg-red-500/15 border border-red-500/30 px-2.5 py-1 rounded cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                              >
+                                Remove
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleReactivate(member)}
+                                className="font-mono text-xs text-emerald-300 hover:bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded cursor-pointer"
+                              >
+                                Reactivate
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
 
           <div className="px-4 py-3 border-t border-white/10 bg-white/[0.02] font-mono text-[11px] text-[#dbc2ad]">

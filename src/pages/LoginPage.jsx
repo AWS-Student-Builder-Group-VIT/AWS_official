@@ -203,7 +203,7 @@ export default function LoginPage() {
           </div>
 
           {/* Google Sign-In */}
-          <div className="mb-5">
+          <div className="mb-5 max-w-full overflow-hidden">
             <div className="flex justify-center">
               <GoogleLogin
                 onSuccess={handleGoogleSuccess}

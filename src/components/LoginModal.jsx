@@ -156,7 +156,7 @@ export default function LoginModal({ isOpen, onClose }) {
               </div>
             </div>
 
-            <div className="mb-4">
+            <div className="mb-4 max-w-full overflow-hidden">
               <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
                 <div className="flex justify-center">
                   <GoogleLogin

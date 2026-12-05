@@ -709,7 +709,7 @@ export default function AdminAttendancePage() {
 
   return (
     <div
-      className="min-h-screen bg-[#0A0C10] text-white"
+      className="min-h-screen bg-[#0A0C10] text-white overflow-x-clip"
       style={{
         backgroundImage:
           'linear-gradient(to right,rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,0.03) 1px,transparent 1px)',
@@ -1179,141 +1179,263 @@ export default function AdminAttendancePage() {
               No members in this sheet match &ldquo;{sheetSearch}&rdquo;.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.02] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
-                    <th className="py-3 px-4">#</th>
-                    <th className="py-3 px-4">Member</th>
-                    <th className="py-3 px-4">Reg No</th>
-                    <th className="py-3 px-4">Domain</th>
-                    <th className="py-3 px-4">Attendance (Present / Absent) &amp; Marked By</th>
-                    {hasNightSlip && <th className="py-3 px-4">Night Slip Missed</th>}
-                    <th className="py-3 px-4 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {visibleRows.map((row, index) => {
-                    const isPresent = row.status === 'present';
-                    const isDuplicate = row.matchedMember && duplicateMemberIds.has(row.matchedMember.id);
-                    return (
-                      <tr
-                        key={row.rowKey}
-                        className={`hover:bg-white/[0.02] ${
-                          !row.matchedMember || isDuplicate ? 'bg-red-500/[0.06]' : ''
-                        }`}
-                      >
-                        <td className="py-3 px-4 font-mono text-xs text-white/45">{index + 1}</td>
-                        <td className="py-3 px-4">
+            <>
+              {/* Mobile Card View */}
+              <div className="md:hidden divide-y divide-white/10">
+                {visibleRows.map((row, index) => {
+                  const isPresent = row.status === 'present';
+                  const isDuplicate = row.matchedMember && duplicateMemberIds.has(row.matchedMember.id);
+                  return (
+                    <div
+                      key={row.rowKey}
+                      className={`p-4 space-y-3 ${
+                        !row.matchedMember || isDuplicate ? 'bg-red-500/[0.06]' : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
                           {row.matchedMember ? (
-                            <div>
-                              <p className="text-sm font-medium text-white">
+                            <>
+                              <p className="text-sm font-semibold text-white">
+                                <span className="font-mono text-xs text-white/45 mr-1.5">#{index + 1}</span>
                                 {row.matchedMember.name}
+                              </p>
+                              <p className="font-mono text-[11px] text-white/50 break-all mt-0.5">
+                                {row.matchedMember.email}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2 mt-1.5 font-mono text-[11px]">
+                                <span className="text-white/75">{row.matchedMember.reg_no || 'No Reg No'}</span>
+                                {row.matchedMember.domain && (
+                                  <span className="text-[#dbc2ad]">· {row.matchedMember.domain}</span>
+                                )}
                                 {row.isNew && (
-                                  <span className="ml-2 font-mono text-[10px] uppercase text-[#FF9900] bg-[#FF9900]/15 border border-[#FF9900]/35 px-1.5 py-0.5 rounded">
+                                  <span className="text-[10px] uppercase text-[#FF9900] bg-[#FF9900]/15 border border-[#FF9900]/35 px-1.5 py-0.5 rounded">
                                     New Member
                                   </span>
                                 )}
                                 {isDuplicate && (
-                                  <span className="ml-2 font-mono text-[10px] text-red-300 bg-red-500/20 px-1.5 py-0.5 rounded">
+                                  <span className="text-[10px] text-red-300 bg-red-500/20 px-1.5 py-0.5 rounded">
                                     Duplicate
                                   </span>
                                 )}
-                              </p>
-                              <p className="font-mono text-[11px] text-white/50">
-                                {row.matchedMember.email}
-                                {row.uploadedName.toLowerCase() !== row.matchedMember.name.toLowerCase() && (
-                                  <span className="ml-2 text-[#FF9900]">
-                                    (Uploaded: {row.uploadedName})
-                                  </span>
-                                )}
-                              </p>
-                            </div>
+                              </div>
+                            </>
                           ) : (
-                            <div>
+                            <>
                               <p className="text-sm font-medium text-red-300">{row.uploadedName}</p>
                               <p className="font-mono text-[11px] text-red-400">Unmatched</p>
-                            </div>
+                            </>
                           )}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs text-white/75">
-                          {row.matchedMember?.reg_no || '—'}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs text-[#dbc2ad]">
-                          {row.matchedMember?.domain || '—'}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={isPresent}
-                              onClick={() => toggleStatus(row.rowKey)}
-                              className={`inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border transition-colors cursor-pointer ${
-                                isPresent
-                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                  : 'bg-red-500/15 border-red-500/40 text-red-300'
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeRow(row.rowKey)}
+                          className="shrink-0 font-mono text-[11px] text-white/50 hover:text-red-300 border border-white/10 px-2.5 py-1 rounded cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isPresent}
+                          onClick={() => toggleStatus(row.rowKey)}
+                          className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-full border transition-colors cursor-pointer ${
+                            isPresent
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-red-500/15 border-red-500/40 text-red-300'
+                          }`}
+                        >
+                          <span
+                            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
+                              isPresent ? 'bg-emerald-500' : 'bg-red-500'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                                isPresent ? 'translate-x-4.5 ml-0.5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                          <span className="font-mono text-xs font-semibold uppercase tracking-wider w-14 text-left">
+                            {isPresent ? 'Present' : 'Absent'}
+                          </span>
+                        </button>
+
+                        <span className="font-mono text-[11px] text-[#dbc2ad] bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-md">
+                          {row.markedByName
+                            ? `Marked by ${row.markedByName}`
+                            : sessionActiveInDb
+                              ? 'Pending sync'
+                              : 'Not saved yet'}
+                        </span>
+                      </div>
+
+                      {hasNightSlip && (
+                        <label className="flex items-center justify-between bg-white/[0.03] border border-white/10 rounded-lg px-3 py-2 cursor-pointer">
+                          <span className="font-mono text-xs text-white/75">Night Slip Status</span>
+                          <span className="inline-flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={row.nightSlipMissed}
+                              onChange={() => toggleNightSlipMissed(row.rowKey)}
+                              className="h-4 w-4 accent-amber-500 cursor-pointer"
+                            />
+                            <span
+                              className={`font-mono text-xs ${
+                                row.nightSlipMissed ? 'text-amber-300 font-semibold' : 'text-white/50'
                               }`}
                             >
-                              <span
-                                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
-                                  isPresent ? 'bg-emerald-500' : 'bg-red-500'
+                              {row.nightSlipMissed ? 'Missed' : 'Submitted'}
+                            </span>
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-white/[0.02] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
+                      <th className="py-3 px-4">#</th>
+                      <th className="py-3 px-4">Member</th>
+                      <th className="py-3 px-4">Reg No</th>
+                      <th className="py-3 px-4">Domain</th>
+                      <th className="py-3 px-4">Attendance (Present / Absent) &amp; Marked By</th>
+                      {hasNightSlip && <th className="py-3 px-4">Night Slip Missed</th>}
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {visibleRows.map((row, index) => {
+                      const isPresent = row.status === 'present';
+                      const isDuplicate = row.matchedMember && duplicateMemberIds.has(row.matchedMember.id);
+                      return (
+                        <tr
+                          key={row.rowKey}
+                          className={`hover:bg-white/[0.02] ${
+                            !row.matchedMember || isDuplicate ? 'bg-red-500/[0.06]' : ''
+                          }`}
+                        >
+                          <td className="py-3 px-4 font-mono text-xs text-white/45">{index + 1}</td>
+                          <td className="py-3 px-4">
+                            {row.matchedMember ? (
+                              <div>
+                                <p className="text-sm font-medium text-white">
+                                  {row.matchedMember.name}
+                                  {row.isNew && (
+                                    <span className="ml-2 font-mono text-[10px] uppercase text-[#FF9900] bg-[#FF9900]/15 border border-[#FF9900]/35 px-1.5 py-0.5 rounded">
+                                      New Member
+                                    </span>
+                                  )}
+                                  {isDuplicate && (
+                                    <span className="ml-2 font-mono text-[10px] text-red-300 bg-red-500/20 px-1.5 py-0.5 rounded">
+                                      Duplicate
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="font-mono text-[11px] text-white/50">
+                                  {row.matchedMember.email}
+                                  {row.uploadedName.toLowerCase() !== row.matchedMember.name.toLowerCase() && (
+                                    <span className="ml-2 text-[#FF9900]">
+                                      (Uploaded: {row.uploadedName})
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            ) : (
+                              <div>
+                                <p className="text-sm font-medium text-red-300">{row.uploadedName}</p>
+                                <p className="font-mono text-[11px] text-red-400">Unmatched</p>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-white/75">
+                            {row.matchedMember?.reg_no || '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-[#dbc2ad]">
+                            {row.matchedMember?.domain || '—'}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex flex-wrap items-center gap-3">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isPresent}
+                                onClick={() => toggleStatus(row.rowKey)}
+                                className={`inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                                  isPresent
+                                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                    : 'bg-red-500/15 border-red-500/40 text-red-300'
                                 }`}
                               >
                                 <span
-                                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
-                                    isPresent ? 'translate-x-4.5 ml-0.5' : 'translate-x-0.5'
+                                  className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
+                                    isPresent ? 'bg-emerald-500' : 'bg-red-500'
                                   }`}
-                                />
-                              </span>
-                              <span className="font-mono text-xs font-semibold uppercase tracking-wider w-14 text-left">
-                                {isPresent ? 'Present' : 'Absent'}
-                              </span>
-                            </button>
+                                >
+                                  <span
+                                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                                      isPresent ? 'translate-x-4.5 ml-0.5' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </span>
+                                <span className="font-mono text-xs font-semibold uppercase tracking-wider w-14 text-left">
+                                  {isPresent ? 'Present' : 'Absent'}
+                                </span>
+                              </button>
 
-                            <span className="font-mono text-[11px] text-[#dbc2ad] bg-white/5 border border-white/10 px-2.5 py-1 rounded-md">
-                              {row.markedByName
-                                ? `Marked by ${row.markedByName}`
-                                : sessionActiveInDb
-                                  ? 'Pending sync'
-                                  : 'Not saved yet'}
-                            </span>
-                          </div>
-                        </td>
-                        {hasNightSlip && (
-                          <td className="py-3 px-4">
-                            <label className="inline-flex items-center gap-2 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={row.nightSlipMissed}
-                                onChange={() => toggleNightSlipMissed(row.rowKey)}
-                                className="h-4 w-4 accent-amber-500 cursor-pointer"
-                              />
-                              <span
-                                className={`font-mono text-xs ${
-                                  row.nightSlipMissed ? 'text-amber-300 font-semibold' : 'text-white/50'
-                                }`}
-                              >
-                                {row.nightSlipMissed ? 'Missed' : 'Submitted'}
+                              <span className="font-mono text-[11px] text-[#dbc2ad] bg-white/5 border border-white/10 px-2.5 py-1 rounded-md">
+                                {row.markedByName
+                                  ? `Marked by ${row.markedByName}`
+                                  : sessionActiveInDb
+                                    ? 'Pending sync'
+                                    : 'Not saved yet'}
                               </span>
-                            </label>
+                            </div>
                           </td>
-                        )}
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => removeRow(row.rowKey)}
-                            className="font-mono text-xs text-white/50 hover:text-red-300 cursor-pointer"
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          {hasNightSlip && (
+                            <td className="py-3 px-4">
+                              <label className="inline-flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={row.nightSlipMissed}
+                                  onChange={() => toggleNightSlipMissed(row.rowKey)}
+                                  className="h-4 w-4 accent-amber-500 cursor-pointer"
+                                />
+                                <span
+                                  className={`font-mono text-xs ${
+                                    row.nightSlipMissed ? 'text-amber-300 font-semibold' : 'text-white/50'
+                                  }`}
+                                >
+                                  {row.nightSlipMissed ? 'Missed' : 'Submitted'}
+                                </span>
+                              </label>
+                            </td>
+                          )}
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => removeRow(row.rowKey)}
+                              className="font-mono text-xs text-white/50 hover:text-red-300 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </section>
 

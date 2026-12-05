@@ -328,8 +328,45 @@ export default function AttendanceCalendarSection({
                 </div>
               </div>
 
-              <div className="max-h-[340px] overflow-y-auto">
-                <table className="w-full text-left border-collapse">
+              <div className="max-h-[420px] md:max-h-[340px] overflow-y-auto">
+                {/* Mobile Card List */}
+                <div className="md:hidden divide-y divide-white/10">
+                  {filteredDetailRecords.map((rec) => (
+                    <div key={rec.userId} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-white truncate">{rec.name}</p>
+                          <p className="font-mono text-[11px] text-white/50 break-all">{rec.email}</p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[10px] uppercase px-2 py-0.5 rounded border ${
+                            rec.status === 'present'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                              : 'bg-red-500/15 text-red-300 border-red-500/35'
+                          }`}
+                        >
+                          {rec.status}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="text-white/70">Reg: {rec.regNo || '—'}</span>
+                        <span className="text-[#dbc2ad]">
+                          {rec.markedByName ? `Marked by ${rec.markedByName}` : '—'}
+                        </span>
+                      </div>
+
+                      {detailState.data.session.hasNightSlip && rec.nightSlipMissed && (
+                        <span className="inline-block font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                          Night Slip Missed
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <table className="hidden md:table w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-white/10 bg-white/[0.02] font-mono text-[10px] uppercase tracking-widest text-[#dbc2ad]">
                       <th className="py-2.5 px-4">Member</th>
