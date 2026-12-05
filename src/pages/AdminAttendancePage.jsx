@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdminNav from '../components/AdminNav';
+import AttendanceCalendarSection from '../components/AttendanceCalendarSection';
 import {
+  autosaveAttendanceBulk,
+  autosaveAttendanceRow,
   fetchAdminMembers,
   fetchAttendanceSession,
+  fetchAttendanceSessions,
+  getUser,
   saveAttendanceSession,
   syncUploadedMembers,
 } from '../utils/auth';
@@ -14,7 +19,38 @@ function getTodayIsoDate() {
   return new Date(now.getTime() - offsetMs).toISOString().slice(0, 10);
 }
 
+function formatTimeClock(value = new Date()) {
+  return value.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function mapServerRecordsToRows(records, activeMembers) {
+  const memberById = new Map((activeMembers || []).map((m) => [m.id, m]));
+  return (records || []).map((rec, idx) => ({
+    rowKey: `synced-${rec.userId}-${idx}`,
+    uploadedName: rec.name,
+    matchedMember: memberById.get(rec.userId) || {
+      id: rec.userId,
+      name: rec.name,
+      email: rec.email,
+      reg_no: rec.regNo || '',
+      domain: rec.domain || '',
+    },
+    isNew: false,
+    status: rec.status === 'absent' ? 'absent' : 'present',
+    nightSlipMissed: Boolean(rec.nightSlipMissed),
+    markedBy: rec.markedBy || null,
+    markedByName: rec.markedByName || '',
+    updatedAt: rec.updatedAt || null,
+  }));
+}
+
 export default function AdminAttendancePage() {
+  const currentUser = getUser();
+
   const [date, setDate] = useState(getTodayIsoDate);
   const [hasNightSlip, setHasNightSlip] = useState(false);
   const [nightSlipPurpose, setNightSlipPurpose] = useState('');
@@ -24,13 +60,25 @@ export default function AdminAttendancePage() {
 
   const [checkingDate, setCheckingDate] = useState(false);
   const [existingSession, setExistingSession] = useState(null);
+  const [sessionActiveInDb, setSessionActiveInDb] = useState(false);
 
   const [rows, setRows] = useState([]);
+  const [sheetSearch, setSheetSearch] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [parseError, setParseError] = useState('');
   const [syncingUpload, setSyncingUpload] = useState(false);
-  const [uploadSyncNotice, setUploadSyncNotice] = useState(null); // { createdMembers, matchedCount, inactiveSkipped }
+  const [uploadSyncNotice, setUploadSyncNotice] = useState(null);
 
+  // Autosave & Multi-admin Live Sync state
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  const [syncStatus, setSyncStatus] = useState(''); // e.g. 'Autosaving...', 'Synced · 19:30:12'
+  const [syncError, setSyncError] = useState('');
+
+  // Recent sessions / Calendar state
+  const [recentSessions, setRecentSessions] = useState([]);
+  const [loadingSessions, setLoadingSessions] = useState(true);
+
+  // Explicit Save state
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -38,8 +86,28 @@ export default function AdminAttendancePage() {
 
   const savingRef = useRef(false);
   const fileInputRef = useRef(null);
+  const rowsLengthRef = useRef(0);
+  const pendingRowIdsRef = useRef(new Set());
+  const purposeFocusedRef = useRef(false);
+  const activeMembersRef = useRef([]);
 
-  // Load all active members for name matching
+  useEffect(() => {
+    rowsLengthRef.current = rows.length;
+  }, [rows.length]);
+
+  useEffect(() => {
+    activeMembersRef.current = activeMembers;
+  }, [activeMembers]);
+
+  const refreshRecentSessions = useCallback(async () => {
+    const res = await fetchAttendanceSessions();
+    setLoadingSessions(false);
+    if (res.ok) {
+      setRecentSessions(res.sessions || []);
+    }
+  }, []);
+
+  // Load all active members and recent sessions on mount
   useEffect(() => {
     let mounted = true;
     fetchAdminMembers({ status: 'active' }).then((res) => {
@@ -49,14 +117,34 @@ export default function AdminAttendancePage() {
         setActiveMembers(res.members);
       }
     });
+    fetchAttendanceSessions().then((res) => {
+      if (!mounted) return;
+      setLoadingSessions(false);
+      if (res.ok) {
+        setRecentSessions(res.sessions || []);
+      }
+    });
     return () => { mounted = false; };
+  }, []);
+
+  const applyExistingSessionToEditor = useCallback((sessionRes) => {
+    if (!sessionRes?.session) return;
+    setHasNightSlip(Boolean(sessionRes.session.hasNightSlip));
+    setNightSlipPurpose(sessionRes.session.nightSlipPurpose || '');
+    setUploadedFileName(`Live session (${sessionRes.session.date})`);
+    setParseError('');
+    setSaveMessage('');
+    setSaveError('');
+    setSyncError('');
+    setSessionActiveInDb(true);
+    setRows(mapServerRecordsToRows(sessionRes.records, activeMembersRef.current));
+    setSyncStatus(`Synced · ${formatTimeClock()}`);
   }, []);
 
   // Check if an attendance session already exists for the selected date
   const checkExistingForDate = useCallback(async (selectedDate) => {
     if (!selectedDate) return;
     setCheckingDate(true);
-    setExistingSession(null);
     const res = await fetchAttendanceSession(selectedDate);
     setCheckingDate(false);
     if (res.ok && res.exists) {
@@ -74,53 +162,173 @@ export default function AdminAttendancePage() {
       setCheckingDate(false);
       if (res.ok && res.exists) {
         setExistingSession(res);
+        // Auto-load live session if the editor is currently empty so multiple admins immediately co-mark
+        if (rowsLengthRef.current === 0) {
+          applyExistingSessionToEditor(res);
+        }
       } else {
         setExistingSession(null);
+        setSessionActiveInDb(false);
       }
     });
     return () => { active = false; };
-  }, [date]);
+  }, [date, applyExistingSessionToEditor]);
+
+  // Continuous multi-admin auto-sync poller (every 3 seconds when session is active)
+  useEffect(() => {
+    if (!autoSyncEnabled || !sessionActiveInDb || !date) return undefined;
+
+    const intervalId = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (savingRef.current) return;
+
+      const res = await fetchAttendanceSession(date);
+      if (!res.ok || !res.exists || !res.session) return;
+
+      setExistingSession(res);
+      if (!purposeFocusedRef.current) {
+        setHasNightSlip(Boolean(res.session.hasNightSlip));
+        setNightSlipPurpose(res.session.nightSlipPurpose || '');
+      }
+
+      const serverMap = new Map((res.records || []).map((rec) => [rec.userId, rec]));
+      const memberById = new Map(activeMembersRef.current.map((m) => [m.id, m]));
+
+      setRows((prevRows) => {
+        const seenUserIds = new Set();
+        const updatedRows = prevRows.map((row) => {
+          const uid = row.matchedMember?.id;
+          if (!uid) return row;
+          seenUserIds.add(uid);
+
+          // Do not overwrite rows currently in-flight for this admin
+          if (pendingRowIdsRef.current.has(uid)) return row;
+
+          const srv = serverMap.get(uid);
+          if (!srv) return row;
+
+          const nextStatus = srv.status === 'absent' ? 'absent' : 'present';
+          const nextNs = Boolean(srv.nightSlipMissed);
+          const nextMarkedByName = srv.markedByName || '';
+
+          if (
+            row.status === nextStatus &&
+            Boolean(row.nightSlipMissed) === nextNs &&
+            (row.markedByName || '') === nextMarkedByName &&
+            row.updatedAt === (srv.updatedAt || null)
+          ) {
+            return row;
+          }
+
+          return {
+            ...row,
+            status: nextStatus,
+            nightSlipMissed: nextNs,
+            markedBy: srv.markedBy || null,
+            markedByName: nextMarkedByName,
+            updatedAt: srv.updatedAt || null,
+          };
+        });
+
+        // Append any rows added by another admin that aren't in local rows yet
+        for (const srv of res.records || []) {
+          if (!seenUserIds.has(srv.userId)) {
+            updatedRows.push({
+              rowKey: `synced-${srv.userId}-${Date.now()}`,
+              uploadedName: srv.name,
+              matchedMember: memberById.get(srv.userId) || {
+                id: srv.userId,
+                name: srv.name,
+                email: srv.email,
+                reg_no: srv.regNo || '',
+                domain: srv.domain || '',
+              },
+              isNew: false,
+              status: srv.status === 'absent' ? 'absent' : 'present',
+              nightSlipMissed: Boolean(srv.nightSlipMissed),
+              markedBy: srv.markedBy || null,
+              markedByName: srv.markedByName || '',
+              updatedAt: srv.updatedAt || null,
+            });
+          }
+        }
+        return updatedRows;
+      });
+
+      setSyncError('');
+      setSyncStatus(`Live sync · ${formatTimeClock()}`);
+    }, 3000);
+
+    return () => clearInterval(intervalId);
+  }, [autoSyncEnabled, sessionActiveInDb, date]);
+
+  const initializeAutosaveForNewSession = async (targetRows) => {
+    if (!autoSyncEnabled || existingSession?.exists) return;
+    if (!date || targetRows.length === 0) return;
+    if (targetRows.some((r) => !r.matchedMember)) return;
+    if (hasNightSlip && !nightSlipPurpose.trim()) return;
+
+    setSyncStatus('Autosaving sheet...');
+    const res = await saveAttendanceSession({
+      date,
+      hasNightSlip,
+      nightSlipPurpose: hasNightSlip ? nightSlipPurpose.trim() : '',
+      overwrite: false,
+      records: targetRows.map((r) => ({
+        userId: r.matchedMember.id,
+        status: r.status,
+        nightSlipMissed: hasNightSlip ? Boolean(r.nightSlipMissed) : false,
+      })),
+    });
+
+    if (res.ok) {
+      setSessionActiveInDb(true);
+      const markerName = currentUser?.name || currentUser?.email || 'You';
+      setRows((prev) =>
+        prev.map((r) => ({
+          ...r,
+          markedBy: currentUser?.id || r.markedBy || null,
+          markedByName: r.markedByName || markerName,
+        }))
+      );
+      setSyncStatus(`Autosaved · ${formatTimeClock()}`);
+      setSyncError('');
+      checkExistingForDate(date);
+      refreshRecentSessions();
+    }
+  };
 
   const handleLoadExistingIntoEditor = () => {
     if (!existingSession?.session) return;
-    setHasNightSlip(Boolean(existingSession.session.hasNightSlip));
-    setNightSlipPurpose(existingSession.session.nightSlipPurpose || '');
-    setUploadedFileName(`Loaded existing session (${existingSession.session.date})`);
-    setParseError('');
-    setSaveMessage('');
-    setSaveError('');
-
-    const memberById = new Map(activeMembers.map((m) => [m.id, m]));
-    const loadedRows = (existingSession.records || []).map((rec, idx) => ({
-      rowKey: `existing-${rec.userId}-${idx}`,
-      uploadedName: rec.name,
-      matchedMember: memberById.get(rec.userId) || {
-        id: rec.userId,
-        name: rec.name,
-        email: rec.email,
-        reg_no: rec.regNo || '',
-        domain: rec.domain || '',
-      },
-      status: rec.status === 'absent' ? 'absent' : 'present',
-      nightSlipMissed: Boolean(rec.nightSlipMissed),
-    }));
-    setRows(loadedRows);
+    applyExistingSessionToEditor(existingSession);
   };
 
-  const handleLoadAllMembers = () => {
+  const handleLoadAllMembers = async () => {
     setParseError('');
     setSaveMessage('');
     setSaveError('');
+    setSyncError('');
+    setUploadSyncNotice(null);
     setUploadedFileName('All active members');
-    setRows(
-      activeMembers.map((member, idx) => ({
-        rowKey: `member-${member.id}-${idx}`,
-        uploadedName: member.name,
-        matchedMember: member,
-        status: 'present',
-        nightSlipMissed: false,
-      }))
-    );
+
+    const initialRows = activeMembers.map((member, idx) => ({
+      rowKey: `member-${member.id}-${idx}`,
+      uploadedName: member.name,
+      matchedMember: member,
+      isNew: false,
+      status: 'present',
+      nightSlipMissed: false,
+      markedBy: null,
+      markedByName: '',
+      updatedAt: null,
+    }));
+    setRows(initialRows);
+
+    if (!existingSession?.exists) {
+      await initializeAutosaveForNewSession(initialRows);
+    } else {
+      setSessionActiveInDb(false);
+    }
   };
 
   const handleFileChange = async (event) => {
@@ -130,6 +338,7 @@ export default function AdminAttendancePage() {
     setParseError('');
     setSaveMessage('');
     setSaveError('');
+    setSyncError('');
     setUploadSyncNotice(null);
 
     try {
@@ -168,6 +377,9 @@ export default function AdminAttendancePage() {
           isNew: Boolean(item.isNew),
           status: 'present',
           nightSlipMissed: false,
+          markedBy: null,
+          markedByName: '',
+          updatedAt: null,
         })),
         ...unmatchedEntries.map((item, idx) => ({
           rowKey: `unmatched-${idx}-${item.uploadedName}`,
@@ -176,6 +388,9 @@ export default function AdminAttendancePage() {
           isNew: false,
           status: 'present',
           nightSlipMissed: false,
+          markedBy: null,
+          markedByName: '',
+          updatedAt: null,
         })),
       ];
 
@@ -186,6 +401,12 @@ export default function AdminAttendancePage() {
         matchedCount: matchedEntries.length,
         inactiveSkipped,
       });
+
+      if (!existingSession?.exists && unmatchedEntries.length === 0) {
+        await initializeAutosaveForNewSession(nextRows);
+      } else {
+        setSessionActiveInDb(false);
+      }
     } catch (err) {
       setSyncingUpload(false);
       setParseError(err?.message || 'Could not parse the uploaded file. Please upload a valid .xlsx, .csv, or .txt file.');
@@ -194,30 +415,139 @@ export default function AdminAttendancePage() {
     }
   };
 
-  const toggleStatus = (rowKey) => {
+  const persistSingleRowChange = async (targetRow, nextStatus, nextNightSlipMissed) => {
+    if (!autoSyncEnabled || !targetRow?.matchedMember?.id) return;
+    if (!sessionActiveInDb && existingSession?.exists) {
+      setSyncError('Existing date record found — click "Save" (and confirm overwrite) or "Load Existing Sheet" before autosaving.');
+      return;
+    }
+
+    const userId = targetRow.matchedMember.id;
+    pendingRowIdsRef.current.add(userId);
+    setSyncStatus('Autosaving...');
+    setSyncError('');
+
+    const res = await autosaveAttendanceRow({
+      date,
+      userId,
+      status: nextStatus,
+      nightSlipMissed: hasNightSlip ? nextNightSlipMissed : false,
+      hasNightSlip,
+      nightSlipPurpose: hasNightSlip ? nightSlipPurpose.trim() : '',
+    });
+
+    pendingRowIdsRef.current.delete(userId);
+
+    if (!res.ok) {
+      setSyncError(res.error || 'Autosave failed');
+      return;
+    }
+
+    setSessionActiveInDb(true);
     setRows((prev) =>
       prev.map((r) =>
-        r.rowKey === rowKey
-          ? { ...r, status: r.status === 'present' ? 'absent' : 'present' }
+        r.matchedMember?.id === userId
+          ? {
+              ...r,
+              markedBy: res.record?.markedBy || currentUser?.id || null,
+              markedByName: res.record?.markedByName || currentUser?.name || '',
+              updatedAt: res.record?.updatedAt || null,
+            }
           : r
       )
     );
+    setSyncStatus(`Autosaved · ${formatTimeClock()}`);
+    refreshRecentSessions();
+  };
+
+  const toggleStatus = (rowKey) => {
+    const target = rows.find((r) => r.rowKey === rowKey);
+    if (!target) return;
+    const nextStatus = target.status === 'present' ? 'absent' : 'present';
+    const optimisticMarker = currentUser?.name || currentUser?.email || target.markedByName || '';
+
+    setRows((prev) =>
+      prev.map((r) =>
+        r.rowKey === rowKey
+          ? { ...r, status: nextStatus, markedByName: optimisticMarker }
+          : r
+      )
+    );
+
+    void persistSingleRowChange(target, nextStatus, target.nightSlipMissed);
   };
 
   const toggleNightSlipMissed = (rowKey) => {
+    const target = rows.find((r) => r.rowKey === rowKey);
+    if (!target) return;
+    const nextNs = !target.nightSlipMissed;
+    const optimisticMarker = currentUser?.name || currentUser?.email || target.markedByName || '';
+
     setRows((prev) =>
       prev.map((r) =>
-        r.rowKey === rowKey ? { ...r, nightSlipMissed: !r.nightSlipMissed } : r
+        r.rowKey === rowKey
+          ? { ...r, nightSlipMissed: nextNs, markedByName: optimisticMarker }
+          : r
       )
     );
+
+    void persistSingleRowChange(target, target.status, nextNs);
+  };
+
+  const persistBulkChange = async (nextRows) => {
+    if (!autoSyncEnabled || !sessionActiveInDb) return;
+    if (nextRows.length === 0 || nextRows.some((r) => !r.matchedMember)) return;
+
+    setSyncStatus('Autosaving bulk update...');
+    setSyncError('');
+    const res = await autosaveAttendanceBulk({
+      date,
+      hasNightSlip,
+      nightSlipPurpose: hasNightSlip ? nightSlipPurpose.trim() : '',
+      records: nextRows.map((r) => ({
+        userId: r.matchedMember.id,
+        status: r.status,
+        nightSlipMissed: hasNightSlip ? Boolean(r.nightSlipMissed) : false,
+      })),
+    });
+
+    if (!res.ok) {
+      setSyncError(res.error || 'Bulk autosave failed');
+      return;
+    }
+
+    const markerName = res.markedByName || currentUser?.name || '';
+    setRows((prev) =>
+      prev.map((r) => ({
+        ...r,
+        markedBy: res.markedBy || r.markedBy || null,
+        markedByName: markerName || r.markedByName,
+      }))
+    );
+    setSyncStatus(`Autosaved · ${formatTimeClock()}`);
+    refreshRecentSessions();
   };
 
   const markAllStatus = (status) => {
-    setRows((prev) => prev.map((r) => ({ ...r, status })));
+    const markerName = currentUser?.name || currentUser?.email || '';
+    const nextRows = rows.map((r) => ({
+      ...r,
+      status,
+      markedByName: markerName || r.markedByName,
+    }));
+    setRows(nextRows);
+    void persistBulkChange(nextRows);
   };
 
   const markAllNightSlipMissed = (missed) => {
-    setRows((prev) => prev.map((r) => ({ ...r, nightSlipMissed: missed })));
+    const markerName = currentUser?.name || currentUser?.email || '';
+    const nextRows = rows.map((r) => ({
+      ...r,
+      nightSlipMissed: missed,
+      markedByName: markerName || r.markedByName,
+    }));
+    setRows(nextRows);
+    void persistBulkChange(nextRows);
   };
 
   const mapUnmatchedRow = (rowKey, memberIdStr) => {
@@ -247,6 +577,17 @@ export default function AdminAttendancePage() {
     return new Set([...counts.entries()].filter(([, c]) => c > 1).map(([id]) => id));
   }, [rows]);
 
+  const visibleRows = useMemo(() => {
+    const q = sheetSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) => {
+      const name = (r.matchedMember?.name || r.uploadedName || '').toLowerCase();
+      const regNo = (r.matchedMember?.reg_no || '').toLowerCase();
+      const email = (r.matchedMember?.email || '').toLowerCase();
+      return name.includes(q) || regNo.includes(q) || email.includes(q);
+    });
+  }, [rows, sheetSearch]);
+
   const summary = useMemo(() => {
     let present = 0;
     let absent = 0;
@@ -265,6 +606,7 @@ export default function AdminAttendancePage() {
     setIsSaving(true);
     setSaveError('');
     setSaveMessage('');
+    setSyncError('');
     setOverwriteModalOpen(false);
 
     const payload = {
@@ -285,7 +627,14 @@ export default function AdminAttendancePage() {
 
     if (res.ok) {
       setSaveMessage('Successfully saved in the database');
-      checkExistingForDate(date);
+      setSessionActiveInDb(true);
+      setSyncStatus(`Saved · ${formatTimeClock()}`);
+      const refreshed = await fetchAttendanceSession(date);
+      if (refreshed.ok && refreshed.exists) {
+        setExistingSession(refreshed);
+        setRows(mapServerRecordsToRows(refreshed.records, activeMembersRef.current));
+      }
+      refreshRecentSessions();
       return;
     }
 
@@ -322,12 +671,12 @@ export default function AdminAttendancePage() {
       return;
     }
 
-    if (existingSession?.exists) {
+    if (existingSession?.exists && !sessionActiveInDb) {
       setOverwriteModalOpen(true);
       return;
     }
 
-    submitToServer(false);
+    submitToServer(Boolean(existingSession?.exists));
   };
 
   const usedMemberIds = useMemo(() => {
@@ -337,6 +686,26 @@ export default function AdminAttendancePage() {
     }
     return ids;
   }, [rows]);
+
+  const handleOpenDateFromCalendar = (targetDate, detailData) => {
+    setDate(targetDate);
+    setCheckingDate(false);
+    setSaveMessage('');
+    setSaveError('');
+    setUploadSyncNotice(null);
+    if (detailData?.exists) {
+      setExistingSession(detailData);
+      applyExistingSessionToEditor(detailData);
+    } else {
+      setExistingSession(null);
+      setSessionActiveInDb(false);
+      setRows([]);
+      setUploadedFileName('');
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
     <div
@@ -408,12 +777,30 @@ export default function AdminAttendancePage() {
               Record Club Attendance
             </h1>
           </div>
-          {loadingMembers && (
-            <span className="font-mono text-xs text-[#dbc2ad]">Loading member directory…</span>
-          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 bg-white/5 border border-white/10 px-3 py-1.5 rounded-lg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoSyncEnabled}
+                onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+                className="h-4 w-4 accent-[#FF9900] cursor-pointer"
+              />
+              <span className="font-mono text-xs text-white">Auto-save &amp; Live Sync</span>
+              {autoSyncEnabled && sessionActiveInDb && (
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+            </label>
+            {syncStatus && (
+              <span className="font-mono text-xs text-emerald-300">{syncStatus}</span>
+            )}
+            {loadingMembers && (
+              <span className="font-mono text-xs text-[#dbc2ad]">Loading member directory…</span>
+            )}
+          </div>
         </div>
 
-        {/* Step 1 & 2: Date + Night Slip Info + File Upload */}
+        {/* Step 1, 2 & 3: Date + Night Slip Info + File Upload */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Date & Existing Check */}
           <div className="border border-white/10 bg-[#111318]/90 rounded-xl p-5 space-y-4">
@@ -426,10 +813,14 @@ export default function AdminAttendancePage() {
                 value={date}
                 onChange={(e) => {
                   setDate(e.target.value);
+                  setRows([]);
+                  setUploadedFileName('');
+                  setSessionActiveInDb(false);
                   setCheckingDate(true);
                   setExistingSession(null);
                   setSaveMessage('');
                   setSaveError('');
+                  setSyncError('');
                 }}
                 className="w-full bg-white/5 border border-white/15 rounded-lg px-4 py-2.5 font-mono text-sm text-white focus:outline-none focus:border-[#FF9900]"
               />
@@ -444,13 +835,15 @@ export default function AdminAttendancePage() {
                 <p className="font-mono text-xs text-amber-300">
                   Existing attendance record found for <strong>{date}</strong> ({existingSession.records.length} members).
                 </p>
-                <button
-                  type="button"
-                  onClick={handleLoadExistingIntoEditor}
-                  className="w-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-mono text-[11px] uppercase tracking-wider py-2 rounded-md cursor-pointer transition-colors"
-                >
-                  Load Existing Sheet
-                </button>
+                {!sessionActiveInDb && (
+                  <button
+                    type="button"
+                    onClick={handleLoadExistingIntoEditor}
+                    className="w-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-mono text-[11px] uppercase tracking-wider py-2 rounded-md cursor-pointer transition-colors"
+                  >
+                    Load Existing Sheet
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -484,6 +877,8 @@ export default function AdminAttendancePage() {
                 <input
                   type="text"
                   value={nightSlipPurpose}
+                  onFocus={() => { purposeFocusedRef.current = true; }}
+                  onBlur={() => { purposeFocusedRef.current = false; }}
                   onChange={(e) => setNightSlipPurpose(e.target.value)}
                   placeholder="e.g. Cloud Lab Prep / Hackathon Overnight"
                   className="w-full bg-white/5 border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#FF9900] placeholder-white/30"
@@ -645,7 +1040,7 @@ export default function AdminAttendancePage() {
           </section>
         )}
 
-        {/* Save Status Banners */}
+        {/* Save / Sync Status Banners */}
         {saveMessage && (
           <div className="border border-emerald-500/40 bg-emerald-500/10 rounded-xl p-4 flex items-center gap-3 text-emerald-300">
             <span className="material-symbols-outlined">check_circle</span>
@@ -653,87 +1048,124 @@ export default function AdminAttendancePage() {
           </div>
         )}
 
-        {saveError && (
+        {(saveError || syncError) && (
           <div className="border border-red-500/40 bg-red-500/10 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-red-300">
             <div className="flex items-center gap-2.5">
               <span className="material-symbols-outlined">error</span>
-              <p className="font-mono text-sm">{saveError}</p>
+              <p className="font-mono text-sm">{saveError || syncError}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => submitToServer(Boolean(existingSession?.exists))}
-              disabled={isSaving || unmatchedRows.length > 0 || duplicateMemberIds.size > 0 || rows.length === 0}
-              className="bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 font-mono text-xs uppercase tracking-wider px-4 py-2 rounded-md cursor-pointer disabled:opacity-40"
-            >
-              Retry
-            </button>
+            {saveError && (
+              <button
+                type="button"
+                onClick={() => submitToServer(Boolean(existingSession?.exists))}
+                disabled={isSaving || unmatchedRows.length > 0 || duplicateMemberIds.size > 0 || rows.length === 0}
+                className="bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 font-mono text-xs uppercase tracking-wider px-4 py-2 rounded-md cursor-pointer disabled:opacity-40"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 
         {/* Attendance Sheet Table */}
         <section className="border border-white/10 bg-[#111318]/90 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-white/10 bg-white/[0.03] flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
-              <span className="text-white font-semibold">Sheet ({summary.total})</span>
-              <span className="px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-300">
-                Present: {summary.present}
-              </span>
-              <span className="px-2.5 py-1 rounded bg-red-500/15 text-red-300">
-                Absent: {summary.absent}
-              </span>
-              {hasNightSlip && (
-                <span className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-300">
-                  Night Slip Missed: {summary.nightSlipMissed}
+          <div className="px-5 py-4 border-b border-white/10 bg-white/[0.03] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+                <span className="text-white font-semibold">Sheet ({summary.total})</span>
+                <span className="px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-300">
+                  Present: {summary.present}
                 </span>
-              )}
+                <span className="px-2.5 py-1 rounded bg-red-500/15 text-red-300">
+                  Absent: {summary.absent}
+                </span>
+                {hasNightSlip && (
+                  <span className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-300">
+                    Night Slip Missed: {summary.nightSlipMissed}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => markAllStatus('present')}
+                  disabled={rows.length === 0}
+                  className="bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
+                >
+                  Mark all present
+                </button>
+                <button
+                  type="button"
+                  onClick={() => markAllStatus('absent')}
+                  disabled={rows.length === 0}
+                  className="bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
+                >
+                  Mark all absent
+                </button>
+                {hasNightSlip && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => markAllNightSlipMissed(true)}
+                      disabled={rows.length === 0}
+                      className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
+                    >
+                      Mark all NS missed
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => markAllNightSlipMissed(false)}
+                      disabled={rows.length === 0}
+                      className="bg-white/5 hover:bg-white/10 border border-white/15 text-white/70 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
+                    >
+                      Clear NS
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveClick}
+                  disabled={isSaving || rows.length === 0 || unmatchedRows.length > 0 || duplicateMemberIds.size > 0}
+                  className="bg-[#FF9900] hover:bg-[#ffaa22] text-[#111] font-mono text-xs font-bold uppercase tracking-widest px-5 py-2 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isSaving ? 'Saving...' : 'Save'}
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => markAllStatus('present')}
-                disabled={rows.length === 0}
-                className="bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
-              >
-                Mark all present
-              </button>
-              <button
-                type="button"
-                onClick={() => markAllStatus('absent')}
-                disabled={rows.length === 0}
-                className="bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
-              >
-                Mark all absent
-              </button>
-              {hasNightSlip && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => markAllNightSlipMissed(true)}
-                    disabled={rows.length === 0}
-                    className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
-                  >
-                    Mark all NS missed
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => markAllNightSlipMissed(false)}
-                    disabled={rows.length === 0}
-                    className="bg-white/5 hover:bg-white/10 border border-white/15 text-white/70 font-mono text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-40"
-                  >
-                    Clear NS
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={handleSaveClick}
-                disabled={isSaving || rows.length === 0 || unmatchedRows.length > 0 || duplicateMemberIds.size > 0}
-                className="bg-[#FF9900] hover:bg-[#ffaa22] text-[#111] font-mono text-xs font-bold uppercase tracking-widest px-5 py-2 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                {isSaving ? 'Saving...' : 'Save'}
-              </button>
-            </div>
+            {/* Search Bar by Name or Reg No */}
+            {rows.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-[240px]">
+                  <span className="material-symbols-outlined text-base text-white/40 absolute left-3 top-1/2 -translate-y-1/2">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    value={sheetSearch}
+                    onChange={(e) => setSheetSearch(e.target.value)}
+                    placeholder="Search sheet by name or reg no..."
+                    className="w-full bg-[#0A0C10]/80 border border-white/15 rounded-lg pl-9 pr-8 py-2 text-sm text-white focus:outline-none focus:border-[#FF9900] placeholder-white/35"
+                  />
+                  {sheetSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSheetSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/45 hover:text-white cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-base">close</span>
+                    </button>
+                  )}
+                </div>
+                {sheetSearch && (
+                  <span className="font-mono text-xs text-[#dbc2ad]">
+                    Showing {visibleRows.length} of {rows.length}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {rows.length === 0 ? (
@@ -741,6 +1173,10 @@ export default function AdminAttendancePage() {
               <p className="font-mono text-sm text-white/60">
                 Upload an Excel/CSV/TXT file of names or load all active members to start taking attendance.
               </p>
+            </div>
+          ) : visibleRows.length === 0 ? (
+            <div className="p-10 text-center font-mono text-sm text-white/50">
+              No members in this sheet match &ldquo;{sheetSearch}&rdquo;.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -751,13 +1187,13 @@ export default function AdminAttendancePage() {
                     <th className="py-3 px-4">Member</th>
                     <th className="py-3 px-4">Reg No</th>
                     <th className="py-3 px-4">Domain</th>
-                    <th className="py-3 px-4">Attendance (Present / Absent)</th>
+                    <th className="py-3 px-4">Attendance (Present / Absent) &amp; Marked By</th>
                     {hasNightSlip && <th className="py-3 px-4">Night Slip Missed</th>}
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {rows.map((row, index) => {
+                  {visibleRows.map((row, index) => {
                     const isPresent = row.status === 'present';
                     const isDuplicate = row.matchedMember && duplicateMemberIds.has(row.matchedMember.id);
                     return (
@@ -807,32 +1243,42 @@ export default function AdminAttendancePage() {
                           {row.matchedMember?.domain || '—'}
                         </td>
                         <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={isPresent}
-                            onClick={() => toggleStatus(row.rowKey)}
-                            className={`inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border transition-colors cursor-pointer ${
-                              isPresent
-                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                : 'bg-red-500/15 border-red-500/40 text-red-300'
-                            }`}
-                          >
-                            <span
-                              className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
-                                isPresent ? 'bg-emerald-500' : 'bg-red-500'
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isPresent}
+                              onClick={() => toggleStatus(row.rowKey)}
+                              className={`inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                                isPresent
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                  : 'bg-red-500/15 border-red-500/40 text-red-300'
                               }`}
                             >
                               <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
-                                  isPresent ? 'translate-x-4.5 ml-0.5' : 'translate-x-0.5'
+                                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
+                                  isPresent ? 'bg-emerald-500' : 'bg-red-500'
                                 }`}
-                              />
+                              >
+                                <span
+                                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                                    isPresent ? 'translate-x-4.5 ml-0.5' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
+                              <span className="font-mono text-xs font-semibold uppercase tracking-wider w-14 text-left">
+                                {isPresent ? 'Present' : 'Absent'}
+                              </span>
+                            </button>
+
+                            <span className="font-mono text-[11px] text-[#dbc2ad] bg-white/5 border border-white/10 px-2.5 py-1 rounded-md">
+                              {row.markedByName
+                                ? `Marked by ${row.markedByName}`
+                                : sessionActiveInDb
+                                  ? 'Pending sync'
+                                  : 'Not saved yet'}
                             </span>
-                            <span className="font-mono text-xs font-semibold uppercase tracking-wider w-14 text-left">
-                              {isPresent ? 'Present' : 'Absent'}
-                            </span>
-                          </button>
+                          </div>
                         </td>
                         {hasNightSlip && (
                           <td className="py-3 px-4">
@@ -870,6 +1316,14 @@ export default function AdminAttendancePage() {
             </div>
           )}
         </section>
+
+        {/* Recent Attendance Calendar & History Viewer */}
+        <AttendanceCalendarSection
+          sessions={recentSessions}
+          loadingSessions={loadingSessions}
+          onRefreshSessions={refreshRecentSessions}
+          onOpenDateInEditor={handleOpenDateFromCalendar}
+        />
       </main>
     </div>
   );
