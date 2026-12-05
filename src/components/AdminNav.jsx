@@ -39,14 +39,14 @@ export default function AdminNav() {
           </Link>
         </div>
 
-        <nav className="flex flex-wrap items-center gap-1.5 bg-white/5 border border-white/10 p-1 rounded-lg">
+        <nav className="w-full md:w-auto flex flex-wrap items-center gap-1.5 bg-white/5 border border-white/10 p-1 rounded-lg">
           {ADMIN_LINKS.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
               end={item.end}
               className={({ isActive }) =>
-                `flex items-center gap-1.5 px-3 py-1.5 rounded-md font-mono text-xs uppercase tracking-wider transition-all ${
+                `flex-1 sm:flex-none justify-center flex items-center gap-1.5 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-md font-mono text-[11px] sm:text-xs uppercase tracking-wider transition-all whitespace-nowrap ${
                   isActive
                     ? 'bg-[#FF9900] text-[#111] font-bold shadow'
                     : 'text-[#dbc2ad] hover:text-white hover:bg-white/5'
